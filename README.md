@@ -9,7 +9,7 @@ monolithic buffer list when you have a lot of buffers open simultaneously.
 The motivation for `hotdesk` was to allow a global org clock across multiple
 frames, without losing the sensation of independent Emacs instances.
 
-There are two main useful scenarios:
+The two main useful scenarios are:
 
 * **Standalone Emacs (single frame)** switch between buffer lists to instantly swap
 your current workspace.
@@ -32,7 +32,7 @@ In essence `hotdesk` provides alternatives for two core Emacs functions:
 The frame/buffer tracking mechanism is simple:
 
   * a frame can be assigned an identifying label
-  * a buffer can be assigned multiple labels to determine in which frame(s) it
+  * a buffer can be assigned multiple labels to determine the frame(s) in which it
     participates
 
 Multiple frames can use the same label.
@@ -187,8 +187,8 @@ full during switching, or using `M-x switch-to-buffer` directly.
 
 ### 4. Saving the desktop
 
-If you use Emacs' built-in `desktop`, `hotdesk` will persist it's labels with
-`desktop-save` and restore them with `desktop-read`, preserving your
+Using Emacs' built-in `desktop` functions, `hotdesk` persists it's labels
+with `desktop-save` and restores them with `desktop-read`, preserving your
 label assignments across sessions.
 
 #### Persisting frame titles

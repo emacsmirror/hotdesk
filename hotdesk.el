@@ -15,25 +15,26 @@
 ;;
 ;;; Commentary:
 ;;
-;; `hotdesk-mode' provides multiple buffer lists that adapt to your workflow.
+;; `hotdesk-mode' lets you split your monolithic Emacs buffer list into
+;; separate buffer lists, creating distinct work surfaces.
 ;;
-;; This allows you to simply split Emacs monolithic buffer list into separate
-;; buffer lists, creating distinct work surfaces.  Example use cases:
+;; How it works:
 ;;
-;;  Standalone Emacs (single frame):
-;;    instantly change your active buffer-list to switch projects or tasks
-;;    (see quickstart below)
+;;   Buffer lists are identified by a label. By setting a frame label, you
+;;   either create a new buffer list or switch to an existing one.  That's it.
 ;;
-;;  Client/Server Emacs (multi frame):
-;;    maintain distinct workspaces with independent per-frame buffer-lists
-;;    (by assigning a distinct label to each frame)
+;; Examples:
 ;;
-;; hotdesk is unopinionated and stays out the way, so doesn't interfere with
-;; your workflow.
+;;   Standalone Emacs (single frame):
+;;   Flip between buffer-lists to simulate switching projects (see quickstart).
 ;;
-;; No configuration is required (apart from labelling your frame), and buffer
-;; lists are built automatically based on your usage.  Emacs' built-in `desktop`
-;; functions can save and restore your hotdesk sessions.
+;;   Client/Server Emacs (multi frame):
+;;   Assign each frame a different buffer-list to maintain separate workspaces.
+;;
+;; The mode is unopinionated and doesn't interfere with your workflow. No
+;; configuration is required (except assigning a label to begin), and buffer
+;; lists behave normally.  Emacs' built-in `desktop` functions save and restore
+;; your session of accumulated buffer lists.
 ;;
 ;; Quickstart:
 ;;
@@ -43,19 +44,17 @@
 ;;  2.  Demo the mode's behaviour (using default key bindings):
 ;;
 ;;      `C-c C-d ! desk1`    label your frame 'desk1'
-;;      `C-c C-d ?`          verify the label is 'desk1'
 ;;      <open some buffers>
-;;      `C-x C-b`            show the 'desk1' buffer list
+;;      `C-x C-b`            show your 'desk1' buffer list
 ;;
-;;      `C-c C-d ! desk2`    label your frame 'desk2'
-;;      `C-c C-d ?`          verify the label is 'desk2'
+;;      `C-c C-d ! desk2`    re-label your frame 'desk2'
 ;;      <open some different buffers>
-;;      `C-x C-b`            show the 'desk2' buffer list
+;;      `C-x C-b`            show your 'desk2' buffer list
 ;;
-;;      `C-c C-d ! desk1`    swap to 'desk1' buffer list
-;;      `C-x C-b`            show the 'desk1' buffer list again
+;;      `C-c C-d ! desk1`    switch to the 'desk1' buffer list
+;;      `C-x C-b`            shows your 'desk1' buffers again
 ;;
-;;      `C-c C-d d`          show/adjust your label assignments
+;;      `C-c C-d g`          show and edit your buffer assignments
 ;;
 ;; See README.md at project URL for more info, integration tips and advanced
 ;; features.
@@ -450,8 +449,8 @@ Optionally include a column for major modes if enabled."
                       (let* ((label (car label-count))
                              (count (cdr label-count))
                              (name  (hotdesk--grid-editor--heading label count))
-                             (width (+ 2 (string-width name))))
-                        (list name width t)))
+                             (width (string-width name)))
+                        (list name width t :pad-right 1)))
                     labels))))
     (setq tabulated-list-format columns)
     (tabulated-list-init-header)))
@@ -468,9 +467,17 @@ Optionally include a column for major modes if enabled."
                if (and (>= col start) (< col end))
                return (- idx col-offset)))))
 
+(defun hotdesk--label-checkbox-string (buffer label)
+  "Return appropriate checkbox string for LABEL based on BUFFER."
+  (cond
+   ((not (hotdesk--buffer--allow-label-p buffer label)) "   ")
+   ((hotdesk--buffer--has-label buffer label)           "[x]")
+   (t                                                   "[ ]")))
+
 (defun hotdesk--grid-editor--render-row (buffer labels)
   "Return a grid editor row for BUFFER with frame labels LABELS.
-Include the major mode if the column is enabled."
+Include the major mode if the column is enabled, and propertize columns with
+identifying `hotdesk-label'."
   (let* ((buffer-name (buffer-name buffer))
          (mode-column (when hotdesk--grid-editor-show-mode-column
                         (list (symbol-name
@@ -478,13 +485,12 @@ Include the major mode if the column is enabled."
          (label-columns
           (mapcar
            (lambda (l)
-             (cond
-              ((not (hotdesk--buffer--allow-label-p buffer l)) "   ")
-              ((hotdesk--buffer--has-label buffer l)           "[x]")
-              (t                                               "[ ]")))
+             (propertize (hotdesk--label-checkbox-string buffer l)
+                         'hotdesk-label l))
            labels)))
-    (list buffer (apply #'vector (cons buffer-name
-                                      (append mode-column label-columns))))))
+    (list buffer (apply #'vector
+                        (cons buffer-name
+                              (append mode-column label-columns))))))
 
 (defun hotdesk-grid-editor-toggle-mode-column ()
   "Toggle the visibility of the major mode column in the grid editor."
@@ -530,22 +536,20 @@ The editor is contolled with:
       (switch-to-buffer-other-window buffer))))
 
 (defun hotdesk-grid-editor-toggle-label ()
-  "Toggle assignment between buffer and frame-label at point."
+  "Toggle assignment between the buffer and label identified by point."
   (interactive)
   (let* ((grid   (selected-window))
          (buffer (tabulated-list-get-id))
-         (col    (current-column))
-         (labels (hotdesk--get-all-labels))
-         (index  (hotdesk--grid-editor--label-index col)))
-    (when (and buffer (>= index 0) (< index (length labels)))
-      (let ((label (nth index labels)))
-        (when (and label (hotdesk--buffer--allow-label-p buffer label))
-          (if (hotdesk--buffer--has-label buffer label)
-              (hotdesk--buffer--del-label buffer label)
-            (hotdesk--buffer--add-label buffer label))
-          (hotdesk-refresh label)
-          (select-window grid)
-          (tabulated-list-print t t))))))
+         (label  (or (get-text-property (point) 'hotdesk-label)
+                     (get-text-property (1- (point)) 'hotdesk-label))))
+    (when (and buffer label)
+      (when (hotdesk--buffer--allow-label-p buffer label)
+        (if (hotdesk--buffer--has-label buffer label)
+            (hotdesk--buffer--del-label buffer label)
+          (hotdesk--buffer--add-label buffer label))
+        (hotdesk-refresh label)
+        (select-window grid)
+        (tabulated-list-print t t)))))
 
 (defun hotdesk-grid-editor-quit ()
   "Quit the hotdesk grid editor by killing its buffer."
