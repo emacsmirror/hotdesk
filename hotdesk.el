@@ -754,7 +754,9 @@ Default to the format given by `hotdesk-frame-title-format'."
   (let* ((frame (selected-frame))
          (label (hotdesk--frame--get-label frame)))
     (when label
-      (hotdesk--buffer--add-label (current-buffer) label))))
+      (progn
+        (hotdesk--buffer--add-label (current-buffer) label)
+        (message "added label '%s' to %s" label (buffer-name))))))
 
 ;;
 ;;   this should utilise the hotdesk buffer list, not the global one
@@ -765,10 +767,12 @@ Default to the format given by `hotdesk-frame-title-format'."
   (let* ((frame (selected-frame))
          (label (hotdesk--frame--get-label frame)))
     (when label
-      (let ((buffer (current-buffer)))
+      (let* ((buffer (current-buffer))
+             (name   (buffer-name buffer)))
         (bury-buffer buffer)
         (switch-to-buffer (hotdesk--buffer--other buffer frame))
-        (hotdesk--buffer--del-label buffer label)))))
+        (hotdesk--buffer--del-label buffer label)
+        (message "removed label '%s' from %s" label name)))))
 
 (defun hotdesk-switch-buffer ()
   "Switch to a user specified buffer (similar to Emacs `switch-to-buffer').
