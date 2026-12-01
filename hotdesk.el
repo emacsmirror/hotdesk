@@ -645,8 +645,8 @@ The editor is contolled with:
 ;;  hotdesk
 ;;
 (defun hotdesk--format-prefix (format-string &rest args)
-  "Format FORMAT-STRING with ARGS and prefix it with \"hotdesk: \"."
-  (apply #'format-message (concat "hotdesk: " format-string) args))
+  "Format FORMAT-STRING with ARGS and prefix it with \"[hotdesk] \"."
+  (apply #'format-message (concat "[hotdesk] " format-string) args))
 
 (defun hotdesk--get-all-user-buffers ()
   "Return the global `buffer-list' filtered for user buffers."
