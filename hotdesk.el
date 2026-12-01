@@ -314,7 +314,9 @@ Predicates are defined in `hotdesk-buffer-deny-label-predicates'."
         (condition-case err
             (when (funcall pred buffer label)
               (throw 'blocked nil))
-          (error "[hotdesk] label predicate error: %s" err))))
+          (error (message "%s" (hotdesk--format-prefix
+                                "Label predicate failed: %s"
+                                (error-message-string err)))))))
     t))
 
 (defun hotdesk--buffer--other (buffer frame)
@@ -343,7 +345,8 @@ Also set the local `revert-buffer-function' to ensure scoped updates.
 This needs to done every invocation because Emacs `get-buffer-create' internals
 reset this to `tabulated-list-revert'."
   (unless (frame-live-p frame)
-    (error "Attempted to refresh buffer list for non-existent frame"))
+    (error "%s" (hotdesk--format-prefix
+                 "Cannot refresh the buffer list for a deleted frame")))
   (let ((label (hotdesk--frame--get-label frame)))
     (if label
         (let* ((newname     (hotdesk--listing--get-name label))
@@ -640,6 +643,10 @@ The editor is contolled with:
 ;;
 ;;  hotdesk
 ;;
+(defun hotdesk--format-prefix (format-string &rest args)
+  "Format FORMAT-STRING with ARGS and prefix it with \"hotdesk: \"."
+  (apply #'format-message (concat "hotdesk: " format-string) args))
+
 (defun hotdesk--get-all-user-buffers ()
   "Return the global `buffer-list' filtered for user buffers."
   (seq-filter #'hotdesk--buffer--filter-is-user-buffer-p (buffer-list)))
@@ -676,7 +683,8 @@ frame (ie. not a rename), which increases flexibility when reorganising labels."
   (let* ((frame   (selected-frame))
          (options (append (hotdesk--get-all-labels) '("<none>")))
          (old     (or (hotdesk--frame--get-label frame) "<none>"))
-         (prompt  (format "Enter label for this frame [%s] (no spaces): " old))
+         (prompt  (hotdesk--format-prefix
+                   "enter label for this frame [%s] (no spaces): " old))
          (filter  (lambda (str) (not (string-match-p " " str))))
          (minibuffer-allow-text-properties t)
          (new     (completing-read prompt options nil nil nil nil nil filter)))
@@ -737,7 +745,8 @@ Default to the format given by `hotdesk-frame-title-format'."
          (label         (or (hotdesk--frame--get-label frame) "none"))
          (default-title (format hotdesk-frame-title-format label))
          (new-title     (read-from-minibuffer
-                         (format "Enter new frame title: ") default-title)))
+                         (hotdesk--format-prefix "enter new frame title: ")
+                         default-title)))
     (set-frame-parameter frame 'title new-title)
     (set-frame-name new-title)))
 
@@ -787,8 +796,9 @@ The buffers offerred for selection are restricted to those labelled for
          (default  (buffer-name (hotdesk--buffer--other current frame)))
          (default? (and (member default names) default))
          (prompt   (if default?
-                       (format "Switch to Buffer (default %s): " default)
-                     "Switch to Buffer: "))
+                       (hotdesk--format-prefix "switch to buffer (default %s): "
+                        default)
+                     (hotdesk--format-prefix "switch to buffer: ")))
          (buf-name (completing-read prompt names
                                    nil  ; predicate
                                    nil  ; require-match
@@ -803,7 +813,8 @@ The buffers offerred for selection are restricted to those labelled for
     (if (frame-live-p frame)
         (let ((buffer (hotdesk--listing--get-buffer-create frame)))
           (display-buffer buffer '(display-buffer-pop-up-window)))
-      (message "The frame is invalid or has been deleted."))))
+      (message "%s" (hotdesk--format-prefix
+                     "The frame is invalid or has been deleted.")))))
 
 (defun hotdesk-start-grid-editor ()
   "Display a global interactive buffer-to-frame-label assignment grid."
