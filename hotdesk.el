@@ -145,6 +145,7 @@ Add your own functions to customise labelling rules."
   "C-c C-d b"   #'hotdesk-switch-buffer
   "C-c C-d g"   #'hotdesk-start-grid-editor
   "C-c C-d l"   #'hotdesk-start-list-editor
+  "C-c C-d *"   #'hotdesk-frame-duplicate
   "C-c C-d ="   #'hotdesk-get-buffer-labels
   "C-c C-d +"   #'hotdesk-add-buffer-label
   "C-c C-d -"   #'hotdesk-del-buffer-label
@@ -749,6 +750,39 @@ Default to the format given by `hotdesk-frame-title-format'."
                          default-title)))
     (set-frame-parameter frame 'title new-title)
     (set-frame-name new-title)))
+
+(defun hotdesk-frame-duplicate ()
+  "Duplicate the current frame's window layout, label, and title.
+The windows in the new frame display the same live buffers.
+Return the new frame."
+  (interactive)
+  (let* ((frame   (selected-frame))
+         (label   (hotdesk--frame--get-label frame))
+         (name    (frame-parameter frame 'name))
+         (graphic (display-graphic-p frame))
+         (windows (window-state-get (frame-root-window frame)))
+         (duplicate
+          (make-frame
+           `((terminal . ,(frame-terminal frame))
+             (width . ,(frame-width frame))
+             (height . ,(frame-height frame))
+             ;; Emacs reserves automatic terminal frame names such as F1.
+             (name . ,(unless (and (not graphic)
+                                   (string-match-p "\\`F[0-9]+\\'" name))
+                        name))
+             (title . ,(frame-parameter frame 'title))
+             (hotdesk-tag . ,label))))
+         (restored nil))
+    (unwind-protect
+        (progn
+          (window-state-put windows (frame-root-window duplicate) 'safe)
+          (setq restored t))
+      (unless restored
+        (delete-frame duplicate)))
+    (unless graphic
+      (select-frame duplicate))
+    (hotdesk-refresh label)
+    duplicate))
 
 (defun hotdesk-get-buffer-labels (&optional buffer)
   "Show the labels for BUFFER (defaults to `current-buffer')."
