@@ -171,7 +171,7 @@ Add your own functions to customise labelling rules."
                   #'hotdesk--grid-editor--mode-on-start)
         (add-hook 'hotdesk-list-editor-mode-hook
                   #'hotdesk--list-editor--mode-on-start)
-        (add-hook 'delete-frame-functions
+        (add-hook 'after-delete-frame-functions
                   #'hotdesk--mode-on-frame-deleted))
     (progn
       (hotdesk--desktop--disable)
@@ -181,11 +181,11 @@ Add your own functions to customise labelling rules."
                    #'hotdesk--grid-editor--mode-on-start)
       (remove-hook 'hotdesk-list-editor-mode-hook
                    #'hotdesk--list-editor--mode-on-start)
-      (remove-hook 'delete-frame-functions
+      (remove-hook 'after-delete-frame-functions
                    #'hotdesk--mode-on-frame-deleted))))
 
 (defun hotdesk--mode-on-frame-deleted (_frame)
-  "Call `hotdesk-refresh' when a FRAME is deleted."
+  "Call `hotdesk-refresh' after FRAME is removed from `frame-list'."
   (hotdesk-refresh))
 
 (defun hotdesk--grid-editor--mode-on-start ()
