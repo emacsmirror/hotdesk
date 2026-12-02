@@ -89,6 +89,12 @@
 (defvar hotdesk--grid-editor--refresh-timer nil
   "Pending refresh of the grid editor after a buffer list update.")
 
+(defvar hotdesk--mode--seen-buffers nil
+  "Weak table of buffers already considered for automatic labelling.")
+
+(defvar hotdesk--desktop--busy nil
+  "Non-nil while Desktop is restoring buffers and their saved labels.")
+
 (defcustom hotdesk-frame-title-format "Hotdesk - %s"
   "Format string for frame title, where %s represents the frame's label."
   :type 'string
@@ -210,25 +216,48 @@ Add your own functions to customise labelling rules."
               (assq-delete-all 'hotdesk-mode minor-mode-alist)))
 
 (defun hotdesk--mode--buffer-hooks-enable ()
-  "Activate hooks when mode enabled."
+  "Enable automatic labelling for buffers when mode enabled."
+  (unless hotdesk--mode--seen-buffers
+    (setq hotdesk--mode--seen-buffers (make-hash-table :test #'eq :weakness 'key))
+    (dolist (buffer (buffer-list))
+      (puthash buffer t hotdesk--mode--seen-buffers)))
   (add-hook 'after-change-major-mode-hook
-            #'hotdesk--mode--buffer-mode-change-hook))
+            #'hotdesk--mode--buffer-mode-change-hook)
+  (add-hook 'find-file-hook #'hotdesk--mode--label-new-buffer))
 
 (defun hotdesk--mode--buffer-hooks-disable ()
-  "Deactivate hooks when mode disable."
+  "Disable automatic labelling and clear the buffer table."
   (remove-hook 'after-change-major-mode-hook
-               #'hotdesk--mode--buffer-mode-change-hook))
+               #'hotdesk--mode--buffer-mode-change-hook)
+  (remove-hook 'find-file-hook #'hotdesk--mode--label-new-buffer)
+  (setq hotdesk--mode--seen-buffers nil))
 
 (defun hotdesk--mode--buffer-mode-change-hook ()
-  "On major mode change, append frame label to buffer if not already present."
-  (let* ((frame  (last-nonminibuffer-frame))
-         (label  (hotdesk--frame--get-label frame))
-         (buffer (current-buffer)))
-    (when label
-      (let ((labels (hotdesk--buffer--get-labels buffer)))
-        (unless (memq label labels)
-          (when (hotdesk--buffer--add-label buffer label)
-            (hotdesk-refresh label)))))))
+  "On major mode change, apply a new non-file buffer's label.
+
+During a file visit, `normal-mode' can run `after-change-major-mode-hook'
+before `set-auto-mode' chooses the file's major mode.  Checking label
+deny predicates at that point could use `fundamental-mode' and consume
+the buffer's only automatic labelling attempt.  For file buffers,
+`find-file-hook' makes that decision after Emacs has set the file's mode.
+
+A bare `get-buffer-create' starts a buffer in `fundamental-mode' without
+running this hook; allocation and major mode setup are separate."
+  (unless buffer-file-name
+    (hotdesk--mode--label-new-buffer)))
+
+(defun hotdesk--mode--label-new-buffer ()
+  "Consider the current buffer for automatic labelling once, at setup."
+  (let ((buffer (current-buffer)))
+    (unless (gethash buffer hotdesk--mode--seen-buffers)
+      (puthash buffer t hotdesk--mode--seen-buffers)
+      (let ((label (hotdesk--frame--get-label (last-nonminibuffer-frame))))
+        (when (and label
+                   (not hotdesk--desktop--busy)
+                   (zerop buffer-display-count)
+                   (not (local-variable-p 'hotdesk-tag))
+                   (hotdesk--buffer--add-label buffer label))
+          (hotdesk-refresh label))))))
 
 (defun hotdesk--mode--overload-key-bindings-enable ()
   "Assume default Emacs keys if `hotdesk-overload-default-keys' not nil."
@@ -597,18 +626,16 @@ If LABEL is nil, refresh listings on all frames."
 ;;
 ;;  desktop integration
 ;;
-(defun hotdesk--advice-desktop-read (orig-fun &rest args)
-  "Passthrough invoke `desktop-read' ORIG-FUN using ARGS.
-Disable buffer hooks during `desktop-read' to permit external labelling."
-  (hotdesk--mode--buffer-hooks-disable)
-  (unwind-protect
-      (apply orig-fun args)
-    (hotdesk--mode--buffer-hooks-enable)))
+(defun hotdesk--desktop--disable-labelling (restore &rest args)
+  "Call Desktop RESTORE with ARGS, preserving its label assignments."
+  (let ((hotdesk--desktop--busy t))
+    (apply restore args)))
 
 (defun hotdesk--desktop--enable ()
   "When desktop features available, persist labels and manage hook advice."
   (when (fboundp 'desktop-read)
-    (advice-add 'desktop-read :around #'hotdesk--advice-desktop-read))
+    (advice-add 'desktop-read          :around #'hotdesk--desktop--disable-labelling)
+    (advice-add 'desktop-create-buffer :around #'hotdesk--desktop--disable-labelling))
   (when (boundp 'desktop-locals-to-save)
     (unless (memq 'hotdesk-tag desktop-locals-to-save)
       (add-to-list 'desktop-locals-to-save 'hotdesk-tag))))
@@ -616,7 +643,8 @@ Disable buffer hooks during `desktop-read' to permit external labelling."
 (defun hotdesk--desktop--disable ()
   "When desktop features available, undo label persist and advice."
   (when (fboundp 'desktop-read)
-    (advice-remove 'desktop-read #'hotdesk--advice-desktop-read))
+    (advice-remove 'desktop-read          #'hotdesk--desktop--disable-labelling)
+    (advice-remove 'desktop-create-buffer #'hotdesk--desktop--disable-labelling))
   (when (boundp 'desktop-locals-to-save)
     (setq desktop-locals-to-save
           (remove 'hotdesk-tag desktop-locals-to-save))))
@@ -768,14 +796,10 @@ The editor is contolled with:
   (hotdesk--grid-editor--refresh))
 
 (defun hotdesk-grid-editor-visit-buffer ()
-  "Open selected buffer and assign current frame's label to it."
+  "Open the buffer at point in another window."
   (interactive)
-  (let* ((buffer (tabulated-list-get-id))
-         (label  (hotdesk--frame--get-label (selected-frame))))
-    (when (and buffer label)
-      (with-current-buffer buffer
-        (hotdesk--buffer--add-label buffer label))
-      (hotdesk-refresh label)
+  (when-let ((buffer (tabulated-list-get-id)))
+    (when (buffer-live-p buffer)
       (switch-to-buffer-other-window buffer))))
 
 (defun hotdesk-grid-editor-toggle-label ()

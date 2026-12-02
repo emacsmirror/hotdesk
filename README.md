@@ -120,6 +120,8 @@ exec emacsclient -n -c -s server --eval "(hotdesk--frame--init (selected-frame) 
 
 When you visit a globally new buffer within a frame, the frame's label is
 automatically assigned to the buffer, building associations based on your usage.
+Visiting an existing buffer doesn't change its labels, even in a different
+frame.
 
 Normally that's all you need, however you can view and edit the labels assigned
 to buffers directly with:
@@ -160,6 +162,7 @@ to easily modify assignments:
 
 The `[1]` in the heading indicates the number of frames assigned that label.
 Within the grid editor you can also toggle a 'Major Mode' column with `m`.
+Press `RET` to visit a buffer without changing its labels.
 
 ### 3. Navigating buffers
 
