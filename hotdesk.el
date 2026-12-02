@@ -78,6 +78,8 @@
 
 (require 'cl-lib)
 (require 'tabulated-list)
+(require 'desktop)
+(require 'dired)
 
 (put 'hotdesk-tag 'permanent-local t)
 (defvar-local hotdesk-tag nil
@@ -93,9 +95,9 @@
   "Weak table of buffers already considered for automatic labelling.")
 
 (defvar hotdesk--desktop--busy nil
-  "Non-nil while Desktop is restoring buffers and their saved labels.")
+  "Non-nil while `desktop-read' is restoring buffers and their saved labels.")
 
-(defcustom hotdesk-frame-title-format "Hotdesk - %s"
+(defcustom hotdesk-frame-title-format "%s"
   "Format string for frame title, where %s represents the frame's label."
   :type 'string
   :group 'hotdesk)
@@ -109,6 +111,11 @@
   '("*scratch*" "*Messages*")
   "List of buffer names always included in hotdesk frame buffer lists."
   :type '(repeat string)
+  :group 'hotdesk)
+
+(defcustom hotdesk-desktop-directory (locate-user-emacs-file "hotdesk/")
+  "Directory containing saved desktops for individual hotdesk labels."
+  :type 'directory
   :group 'hotdesk)
 
 (defcustom hotdesk-buffer-deny-label-predicates
@@ -155,6 +162,8 @@ Add your own functions to customise labelling rules."
   "C-c C-d g"   #'hotdesk-start-grid-editor
   "C-c C-d l"   #'hotdesk-start-list-editor
   "C-c C-d *"   #'hotdesk-frame-duplicate
+  "C-c C-d >"   #'hotdesk-export
+  "C-c C-d <"   #'hotdesk-import
   "C-c C-d k"   #'hotdesk-label-kill
   "C-c C-d ="   #'hotdesk-get-buffer-labels
   "C-c C-d +"   #'hotdesk-add-buffer-label
@@ -627,7 +636,7 @@ If LABEL is nil, refresh listings on all frames."
 ;;  desktop integration
 ;;
 (defun hotdesk--desktop--disable-labelling (restore &rest args)
-  "Call Desktop RESTORE with ARGS, preserving its label assignments."
+  "Call desktop RESTORE with ARGS, preserving its label assignments."
   (let ((hotdesk--desktop--busy t))
     (apply restore args)))
 
@@ -648,6 +657,437 @@ If LABEL is nil, refresh listings on all frames."
   (when (boundp 'desktop-locals-to-save)
     (setq desktop-locals-to-save
           (remove 'hotdesk-tag desktop-locals-to-save))))
+
+;;
+;;  persistence functions for import/export
+;;
+(defun hotdesk--persistence--is-valid-file-name-p (name)
+  "Return non-nil if NAME can be used as a desktop filename stem."
+  (let ((case-fold-search nil))
+    (and (not (string= name "nil"))
+         (string-match-p "\\`[a-z0-9_-]+\\'" name)
+         ;; Windows reserves device names even with a file extension.
+         (not
+          (and (memq system-type '(windows-nt cygwin))
+               (string-match-p
+                "\\`\\(?:con\\|prn\\|aux\\|nul\\|com[1-9]\\|lpt[1-9]\\)\\'"
+                name))))))
+
+(defun hotdesk--persistence--get-filename (label)
+  "Return the native desktop file name for LABEL."
+  (let ((name (symbol-name label)))
+    (unless (hotdesk--persistence--is-valid-file-name-p name)
+      (user-error "%s" (hotdesk--format-prefix
+                        "Invalid desktop label %S; see `hotdesk-export'" name)))
+    (expand-file-name (concat name ".desktop") hotdesk-desktop-directory)))
+
+(defun hotdesk--persistence--get-folder-labels ()
+  "Return the names of the labels with saved desktops."
+  (when (file-directory-p hotdesk-desktop-directory)
+    (let ((case-fold-search nil))
+      (sort
+       (delq nil
+             (mapcar
+              (lambda (file)
+                (let ((name (file-name-base file)))
+                  (when
+                      (and (hotdesk--persistence--is-valid-file-name-p name)
+                           (file-regular-p file))
+                    name)))
+              (directory-files hotdesk-desktop-directory t "\\.desktop\\'")))
+       #'string-lessp))))
+
+(defun hotdesk--persistence--is-qualified-frame-p (frame label)
+  "Return non-nil if FRAME participates in the desktop for LABEL."
+  (and (eq label (hotdesk--frame--get-label frame))
+       (not (frame-parameter frame 'desktop-dont-save))))
+
+(defun hotdesk--persistence--export-frame-filters ()
+  "Return desktop frame filters that preserve the hotdesk label on export."
+  (cons '(hotdesk-tag . nil) frameset-filter-alist))
+
+(defun hotdesk--persistence--import-frame-filters ()
+  "Return frame filters that apply the hotdesk label and omit environment."
+  (append '((hotdesk-tag . nil) (environment . :never))
+          frameset-filter-alist))
+
+;;
+;;  export functions
+;;
+(defun hotdesk--export--verify-file-writable (file label)
+  "Check that FILE is available for saving LABEL."
+  (when (or (file-exists-p (concat file ".lock"))
+            (and desktop-dirname (equal file (desktop-full-file-name))
+                 (desktop-owner)))
+    (user-error "%s" (hotdesk--format-prefix "desktop for %s is locked" label)))
+  (when (and (file-exists-p file) (not (file-regular-p file)))
+    (user-error "%s" (hotdesk--format-prefix
+                      "desktop path is not a regular file: %s" file))))
+
+(defun hotdesk-export (&optional label)
+  "Save LABEL's buffers and frames, defaulting to the selected frame's label.
+Interactively, prefill the minibuffer with that frame's label if it has one.
+Save its frames, window layouts, and desktop-saveable tagged buffers.
+Write LABEL.desktop to `hotdesk-desktop-directory'.  Save only LABEL
+on each frame and buffer so `desktop-read' can restore it.
+Use ASCII lowercase letters, digits, hyphens or underscores.  The
+name \"nil\" and Windows device names on Windows are reserved."
+  (interactive
+   (let ((labels (hotdesk--get-all-labels))
+         (current (when-let
+                      ((label (hotdesk--frame--get-label (selected-frame))))
+                    (symbol-name label))))
+     (unless labels
+       (user-error "%s" (hotdesk--format-prefix "No labels to save")))
+     (list (intern (completing-read
+                     (hotdesk--format-prefix
+                      "save label to desktop file (<TAB> for options): ")
+                     labels nil t current)))))
+  (setq label (or label (hotdesk--frame--get-label (selected-frame))))
+  (unless label (user-error "%s" (hotdesk--format-prefix "No label to save")))
+  (let* ((file (hotdesk--persistence--get-filename label))
+         (directory (file-name-directory file))
+         (frames (seq-filter
+                  (lambda (frame)
+                    (hotdesk--persistence--is-qualified-frame-p frame label))
+                  (frame-list)))
+         (tagged (seq-filter
+                  (lambda (buffer)
+                    (hotdesk--buffer--has-label buffer label))
+                  (hotdesk--get-all-user-buffers))))
+    (unless (or (and desktop-restore-frames frames) tagged)
+      (user-error "%s" (hotdesk--format-prefix
+                        "No frames or saveable buffers for label %s" label)))
+    (make-directory directory t)
+    (hotdesk--export--verify-file-writable file label)
+    (let* ((temp (make-temp-file (expand-file-name ".hotdesk-" directory)))
+           (desktop-base-file-name (file-name-nondirectory temp))
+           (desktop-base-lock-name (concat desktop-base-file-name ".lock"))
+           (desktop-dirname directory)
+           (desktop-file-modtime
+            (file-attribute-modification-time (file-attributes temp)))
+           (desktop-file-checksum nil)
+           (desktop-io-file-version desktop-native-file-version)
+           (desktop-saved-frameset nil)
+           ;; normal `desktop-read' resolves local paths from its current buffer
+           (desktop-file-name-format (if (eq desktop-file-name-format 'local)
+                                         'absolute desktop-file-name-format))
+           (buffer-info (symbol-function 'desktop-buffer-info))
+           (save-buffer-p (symbol-function 'desktop-save-buffer-p))
+           (saved-frames nil)
+           (saved-buffers nil))
+      (unwind-protect
+          (progn
+            (cl-letf
+                (((symbol-function 'desktop-save-frameset)
+                  (lambda ()
+                    (setq
+                     desktop-saved-frameset
+                     (when (and desktop-restore-frames frames)
+                       (frameset-save
+                        frames
+                        :app 'hotdesk
+                        :filters (hotdesk--persistence--export-frame-filters)))
+                     saved-frames desktop-saved-frameset)))
+                 ((symbol-function 'desktop-buffer-info)
+                  (lambda (buffer)
+                    ;; do not call desktop save handlers for other labels
+                    (when (memq buffer tagged)
+                      (let ((info (save-current-buffer
+                                    (funcall buffer-info buffer))))
+                        ;; use the actual name that the frameset refers to
+                        (setcar info nil)
+                        (setf (nth 9 info)
+                              (cons (list 'hotdesk-tag label)
+                                    (delq 'hotdesk-tag
+                                          (assq-delete-all 'hotdesk-tag
+                                                           (nth 9 info)))))
+                        info))))
+                 ((symbol-function 'desktop-save-buffer-p)
+                  (lambda (&rest info)
+                    (when (and info (apply save-buffer-p info))
+                      (setq saved-buffers t)))))
+              (desktop-save directory t))
+            (unless (or saved-frames saved-buffers)
+              (user-error
+               "%s" (hotdesk--format-prefix
+                     "No frames or saveable buffers for label %s" label)))
+            (hotdesk--export--verify-file-writable file label)
+            (rename-file temp file t))
+        (when (file-exists-p temp) (delete-file temp))))
+    (message "Saved desktop for %s" label)))
+
+;;
+;;  import functions
+;;
+(defun hotdesk--import--decode-form (form names)
+  "Decode a desktop value FORM without evaluating lisp code.
+Resolve marker targets through the buffer name table NAMES after reopening."
+  (pcase form
+    ((or 'nil 't (pred keywordp) (pred numberp) (pred stringp)
+         (pred vectorp) (pred recordp)) form)
+    (`(quote ,value) value)
+    (`(,(and constructor (or 'list 'desktop-list* 'vector 'record)) . ,args)
+     (apply constructor
+            (mapcar (lambda (arg) (hotdesk--import--decode-form arg names)) args)))
+    (`(symbol-function ',(and name (pred symbolp)))
+     (let ((function (symbol-function name)))
+       (unless (or (null function) (subrp function))
+         (user-error "%s" (hotdesk--format-prefix
+                           "Unsupported desktop function: %s" name)))
+       function))
+    (`(let ((mk (make-marker)))
+        (add-hook 'desktop-delay-hook
+                  (lambda () (set-marker mk ,position (get-buffer ,buffer))))
+        mk)
+     (let ((marker (make-marker)))
+       (when (and (integerp position) (stringp buffer))
+         (add-hook 'desktop-delay-hook
+                   (lambda ()
+                     (when-let* ((target (gethash buffer names))
+                                 (live (get-buffer target)))
+                       (set-marker marker position live)))))
+       marker))
+    (_ (user-error "%s"
+                   (hotdesk--format-prefix
+                    "Unsupported desktop value: %S"
+                    (if (consp form) (car form) form))))))
+
+(defun hotdesk--import--read (file label names)
+  "Read FILE for LABEL and return its frameset and buffer records.
+Ignore session globals and other top-level forms.
+Use NAMES to look up buffers referenced by saved markers."
+  (with-temp-buffer
+    (let ((coding-system-for-read 'utf-8-emacs))
+      (insert-file-contents file))
+    (let (frameset buffers)
+      (with-syntax-table emacs-lisp-mode-syntax-table
+        (while (progn (forward-comment (point-max)) (not (eobp)))
+          (pcase (read (current-buffer))
+            (`(setq desktop-saved-frameset ,value)
+             (setq frameset (hotdesk--import--decode-form value names)))
+            (`(,(or 'desktop-create-buffer 'desktop-append-buffer-args)
+               ,(and version (pred integerp)) . ,args)
+             (push (cons version
+                         (mapcar (lambda (arg)
+                                   (hotdesk--import--decode-form arg names))
+                                 args))
+                   buffers)))))
+      (unless (and (or (null frameset) (frameset-valid-p frameset))
+                   (or frameset buffers))
+        (user-error "%s" (hotdesk--format-prefix
+                          "Invalid desktop for %s" label)))
+      (dolist (record buffers)
+        (let ((point (nth 5 record)))
+          ;; `desktop-create-buffer' also accepts executable point forms.
+          (unless (and (stringp (nth 2 record))
+                       (or (null point) (integerp point)))
+            (user-error "%s" (hotdesk--format-prefix
+                              "Invalid saved buffer in desktop for %s" label))))
+        ;; Apply membership through hotdesk's normal label rules on restore.
+        (setf (nth 9 record)
+              (delq 'hotdesk-tag
+                    (assq-delete-all 'hotdesk-tag (nth 9 record)))))
+      (list frameset (nreverse buffers)))))
+
+(defun hotdesk--import--restore-buffer (info version label)
+  "Restore a buffer from desktop INFO and VERSION and give it LABEL."
+  (let* ((filename (nth 0 info))
+         (name (nth 1 info))
+         (mode (nth 2 info))
+         (named (get-buffer name))
+         (buffer (cond
+                  (filename
+                   (or (find-buffer-visiting (expand-file-name filename))
+                       (apply #'desktop-create-buffer version info)))
+                  ((eq mode 'dired-mode)
+                   (or (when-let ((directory (car (nth 7 info))))
+                         (dired-find-buffer-nocreate
+                          (if (consp directory) (car directory) directory)))
+                       (apply #'desktop-create-buffer version info)))
+                  ((not named) (apply #'desktop-create-buffer version info))
+                  ((and (not (buffer-file-name named))
+                        (eq mode (buffer-local-value 'major-mode named)))
+                   named))))
+    (when (buffer-live-p buffer)
+      (unless (hotdesk--buffer--has-label buffer label)
+        (when (hotdesk--buffer--allow-label-p buffer label)
+          (hotdesk--buffer--set-labels
+           buffer (cons label (hotdesk--buffer--get-labels buffer)))))
+      (buffer-name buffer))))
+
+(defun hotdesk--import--restore-buffers (buffers label names)
+  "Restore desktop BUFFERS with LABEL and record their NAMES.
+Return the names of buffers that could not be restored."
+  (let ((buffer-hook-enabled
+         (memq #'hotdesk--mode--buffer-mode-change-hook
+               (default-value 'after-change-major-mode-hook)))
+        missing)
+    (when buffer-hook-enabled (hotdesk--mode--buffer-hooks-disable))
+    (unwind-protect
+        (save-window-excursion
+          (let ((default-directory desktop-dirname))
+            ;; These bindings are normally provided by `desktop-read'.
+            (cl-progv '(desktop-first-buffer desktop-buffer-ok-count
+                        desktop-buffer-fail-count)
+                '(nil 0 0)
+              (dolist (record buffers)
+                (let* ((name (nth 2 record))
+                       (restored
+                        (condition-case-unless-debug err
+                            (hotdesk--import--restore-buffer
+                             (cdr record) (car record) label)
+                          (error
+                           (message "%s"
+                                    (hotdesk--format-prefix
+                                     "%s: %s" name (error-message-string err)))
+                           nil))))
+                  (if restored
+                      (puthash name restored names)
+                    (push name missing))))
+              (run-hooks 'desktop-delay-hook))))
+      (when buffer-hook-enabled (hotdesk--mode--buffer-hooks-enable)))
+    (nreverse missing)))
+
+(defun hotdesk--import--restore-window-state (state names listing)
+  "Map buffer names in window STATE through NAMES, falling back to *scratch*.
+Recreate the generated LISTING buffer if shown in the layout."
+  (dolist (entry (cdr state))
+    (pcase (car entry)
+      ((or 'leaf 'hc 'vc)
+       (hotdesk--import--restore-window-state entry names listing))
+      ('buffer
+       (let* ((saved-name (cadr entry))
+              (name (or (gethash saved-name names)
+                        ;; a renamed desktop may contain an old listing name.
+                        (when (and (stringp saved-name)
+                                   (string-prefix-p "*Buffer List: " saved-name)
+                                   (string-suffix-p "*" saved-name))
+                          listing))))
+         (cond ((equal name listing) (get-buffer-create listing))
+               ((not name)
+                (setq name "*scratch*")
+                (let ((start (with-current-buffer (get-buffer-create name)
+                               (point-min))))
+                  (setf (alist-get 'start (cddr entry)) start
+                        (alist-get 'point (cddr entry)) start
+                        (alist-get 'dedicated (cddr entry)) nil))))
+         (setcar (cdr entry) name)))
+      ('next-buffers
+       (setcdr entry (delq nil (mapcar (lambda (name) (gethash name names))
+                                       (cdr entry)))))
+      ('prev-buffers
+       (setcdr entry (delq nil
+                           (mapcar
+                            (lambda (previous)
+                              (let ((name (gethash (car previous) names)))
+                                (when name (cons name (cdr previous)))))
+                            (cdr entry))))))))
+
+(defun hotdesk--import--avoid-frame-id-conflicts (frameset label)
+  "Give FRAMESET fresh IDs where an ineligible frame already owns them.
+Preserve relationships between states within the saved desktop for LABEL."
+  (let ((states (frameset-states frameset))
+        (frames (frame-list))
+        replacements)
+    ;; Frameset would otherwise clear the ID of the live frame on a collision.
+    (dolist (state states)
+      (when-let* ((id (frameset-cfg-id (car state)))
+                  (frame (frameset-frame-with-id id frames)))
+        (unless (hotdesk--persistence--is-qualified-frame-p frame label)
+          (push (cons id (format "%s-%s" id (gensym "hotdesk")))
+                replacements))))
+    (when replacements
+      (dolist (state states)
+        (dolist (parameter (car state))
+          (pcase (car parameter)
+            ('frameset--mini
+             (when-let ((id (cdr (assoc (cddr parameter) replacements))))
+               (setcdr (cdr parameter) id)))
+            ((or 'frameset--id 'frameset--parent-frame
+                 'frameset--delete-before 'frameset--mouse-wheel-frame)
+             (when-let ((id (cdr (assoc (cdr parameter) replacements))))
+               (setcdr parameter id)))))))))
+
+(defun hotdesk--import--restore-frames (frameset label names listing)
+  "Restore FRAMESET for LABEL using buffer NAMES and the generated LISTING."
+  (hotdesk--import--avoid-frame-id-conflicts frameset label)
+  (puthash listing listing names)
+  (dolist (state (frameset-states frameset))
+    (setf (alist-get 'hotdesk-tag (car state)) label)
+    (hotdesk--import--restore-window-state (cddr state) names listing)
+    (when-let ((layout (alist-get 'window-state (car state))))
+      (hotdesk--import--restore-window-state (cdr layout) names listing))
+    (dolist (tab (alist-get 'tabs (car state)))
+      (when-let ((layout (and (consp tab) (alist-get 'ws (cdr tab)))))
+        (hotdesk--import--restore-window-state (cdr layout) names listing))))
+  (let ((default-minibuffer-frame default-minibuffer-frame)
+        restored)
+    (frameset-restore
+     frameset
+     :reuse-frames   (lambda (frame)
+                       (hotdesk--persistence--is-qualified-frame-p frame label))
+     :filters        (hotdesk--persistence--import-frame-filters)
+     :cleanup-frames (lambda (frame action)
+                       (when (and (memq action '(:created :reused))
+                                  (eq label (hotdesk--frame--get-label frame)))
+                         (push frame restored)))
+     :force-display  desktop-restore-in-current-display
+     :force-onscreen (and desktop-restore-forces-onscreen (display-graphic-p)))
+    (when (and restored (not (memq (selected-frame) restored)))
+      (select-frame-set-input-focus (or (seq-find #'frame-visible-p restored)
+                                        (car restored))))
+    ;; The listing may only be displayed when the user switches tabs.
+    (when (and restored (get-buffer listing))
+      (hotdesk--listing--get-buffer-create label))))
+
+(defun hotdesk-import (label &optional as)
+  "Load the desktop saved for LABEL into the current Emacs session.
+Interactively, prefill the minibuffer with the selected frame's label.
+Use AS, if non-nil, as the label for imported buffers and frames.
+Reuse eligible frames with the destination label or create new ones.
+Ignore labels stored in the file and preserve existing buffer labels."
+  (interactive
+   (let ((labels (hotdesk--persistence--get-folder-labels))
+         (current (when-let
+                      ((label (hotdesk--frame--get-label (selected-frame))))
+                    (symbol-name label))))
+     (unless labels
+       (user-error "%s" (hotdesk--format-prefix "No saved desktops")))
+     (list
+      (intern (completing-read
+                (hotdesk--format-prefix "restore desktop label: ")
+                labels nil t current)))))
+  (unless (symbolp as)
+    (user-error
+     "%s" (hotdesk--format-prefix "Destination label must be a symbol")))
+  (let* ((import-label            (or as label))
+         (file                    (hotdesk--persistence--get-filename label))
+         (desktop-dirname         (file-name-directory file))
+         (desktop-file-modtime    (when (file-regular-p file)
+                                    (file-attribute-modification-time
+                                     (file-attributes file))))
+         (desktop-io-file-version nil)
+         (desktop-delay-hook      nil)
+         (names                   (make-hash-table :test #'equal))
+         (listing                 (hotdesk--listing--get-name import-label)))
+    (unless desktop-file-modtime
+      (user-error "%s" (hotdesk--format-prefix
+                        "No saved desktop for %s" label)))
+    (pcase-let
+        ((`(,frameset ,buffers) (hotdesk--import--read file label names)))
+      (dolist (name hotdesk-buffer-whitelist)
+        (when (get-buffer name) (puthash name name names)))
+      (let ((missing (hotdesk--import--restore-buffers
+                      buffers import-label names))
+            (desktop-saved-frameset frameset))
+        (when (desktop-restoring-frameset-p)
+          (hotdesk--import--restore-frames frameset import-label names listing))
+        (hotdesk-refresh import-label)
+        (if missing
+            (message "Restored desktop for %s; skipped: %s"
+                     import-label (mapconcat #'identity missing ", "))
+          (message "Restored desktop for %s" import-label))))))
 
 ;;
 ;;  grid editor
@@ -830,7 +1270,7 @@ The editor is contolled with:
 ;;  list editor
 ;;
 (defvar hotdesk--list-editor--source-buffer nil
-  "Buffer that is being edited in the current Hotdesk list editor session.")
+  "Buffer that is being edited in the current hotdesk list editor session.")
 
 (defun hotdesk--list-editor--render-row (source label)
   "Render a row for the list editor, indicating LABEL status for SOURCE buffer."
