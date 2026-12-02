@@ -246,20 +246,6 @@ Add your own functions to customise labelling rules."
   "Delete any label assigned to FRAME."
   (modify-frame-parameters frame '((hotdesk-tag . nil))))
 
-(defun hotdesk--frame--get-buffers (frame)
-  "Return a list of buffers satisfying all hotdesk predicates for FRAME.
-Include any `hotdesk-buffer-whitelist' buffers."
-  (let ((label (hotdesk--frame--get-label frame)))
-    (if label
-        (let ((whitelist (mapcar #'get-buffer hotdesk-buffer-whitelist)))
-          (seq-filter
-           (lambda (buffer)
-             (or (memq buffer whitelist)
-                 (and (hotdesk--buffer--filter-is-user-buffer-p buffer)
-                      (hotdesk--buffer--filter-is-label-match-p buffer label))))
-           (buffer-list)))
-      (buffer-list))))
-
 (defun hotdesk--frame--init (frame title label)
   "Assign a TITLE and LABEL to FRAME."
   (with-selected-frame frame (set-frame-name title))
@@ -355,6 +341,19 @@ session without a usable frame."
       (when (frame-live-p frame)
         (delete-frame frame (daemonp)))))
   (hotdesk-refresh label))
+
+(defun hotdesk--label--get-buffers (label)
+  "Return user buffers for LABEL and any `hotdesk-buffer-whitelist' buffers.
+If LABEL is nil, return the standard buffer list."
+  (if label
+      (let ((whitelist (mapcar #'get-buffer hotdesk-buffer-whitelist)))
+        (seq-filter
+         (lambda (buffer)
+           (or (memq buffer whitelist)
+               (and (hotdesk--buffer--filter-is-user-buffer-p buffer)
+                    (hotdesk--buffer--filter-is-label-match-p buffer label))))
+         (buffer-list)))
+    (buffer-list)))
 
 ;;
 ;;  buffer functions
@@ -529,52 +528,48 @@ Returns nil for unmatched (and unlabelled) buffers."
 ;;  listing functions (as in the list of buffers for a frame)
 ;;
 (defun hotdesk--listing--get-name (label)
-  "Generate a unique `buffer-list' name from LABEL and FRAME."
+  "Generate the shared buffer list name for LABEL."
   (format "*Buffer List: %s*" label))
 
-(defun hotdesk--listing--get-buffer-create (frame)
-  "Overload Emacs `get-buffer-create' and rename the buffer for FRAME.
-Also set the local `revert-buffer-function' to ensure scoped updates.
-This needs to done every invocation because Emacs `get-buffer-create' internals
-reset this to `tabulated-list-revert'."
-  (unless (frame-live-p frame)
-    (error "%s" (hotdesk--format-prefix
-                 "Cannot refresh the buffer list for a deleted frame")))
-  (let ((label (hotdesk--frame--get-label frame)))
-    (if label
-        (let* ((newname     (hotdesk--listing--get-name label))
-               (original-fn (symbol-function 'get-buffer-create)))
-          (cl-letf (((symbol-function 'get-buffer-create)
-                     (lambda (name &rest rest)
-                       (if (string= name "*Buffer List*")
-                           (apply original-fn newname rest)
-                         (apply original-fn name rest)))))
-            (let ((buffer (list-buffers-noselect
-                           nil
-                           (lambda () (hotdesk--frame--get-buffers frame)))))
-              (when (buffer-live-p buffer)
-                (with-current-buffer buffer
-                  (setq-local revert-buffer-function
-                        (lambda (&rest _)
-                          (hotdesk--listing--rebuild frame (current-buffer)))))
-                buffer))))
-      (list-buffers-noselect nil nil))))
+(defun hotdesk--listing--get-buffer-create (label)
+  "Prepare and return the buffer list for LABEL.
+If LABEL is nil, use the standard buffer list.
+Overloads Emacs `get-buffer-create' and renames the buffer for LABEL.
+Set the local `revert-buffer-function' to ensure scoped updates, required
+every invocation because Emacs `get-buffer-create' internals reset this to
+ `tabulated-list-revert'."
+  (if label
+      (let* ((newname     (hotdesk--listing--get-name label))
+             (original-fn (symbol-function 'get-buffer-create)))
+        (cl-letf (((symbol-function 'get-buffer-create)
+                   (lambda (name &rest rest)
+                     (if (string= name "*Buffer List*")
+                         (apply original-fn newname rest)
+                       (apply original-fn name rest)))))
+          (let ((buffer (list-buffers-noselect
+                         nil
+                         (lambda () (hotdesk--label--get-buffers label)))))
+            (when (buffer-live-p buffer)
+              (with-current-buffer buffer
+                (setq-local
+                 revert-buffer-function
+                 (lambda (&rest _)
+                   (hotdesk--listing--rebuild label (current-buffer)))))
+              buffer))))
+    (list-buffers-noselect nil nil)))
 
-(defun hotdesk--listing--rebuild (frame buffer)
-  "Reinitialise the contents of BUFFER to match the buffer list for FRAME."
+(defun hotdesk--listing--rebuild (label buffer)
+  "Reinitialise the contents of BUFFER to match the buffer list for LABEL."
   (with-current-buffer buffer
     (let ((inhibit-read-only t))
       (erase-buffer)
       (tabulated-list-init-header)
-      (hotdesk--listing--get-buffer-create frame)
+      (hotdesk--listing--get-buffer-create label)
       (tabulated-list-print t t))))
 
 (defun hotdesk--listing--refresh (&optional label)
   "Refresh the visible listing windows (buffer lists) for LABEL frames.
-If LABEL is nil, applies to all frames.  Invoking `revert-buffer'
-delegates to the `revert-buffer-function' prepared by
- `hotdesk--listing--get-buffer-create', specifically
- `hotdesk--listing--rebuild'."
+If LABEL is nil, refresh listings on all frames."
   (let ((labels (if (null label) (hotdesk--get-all-labels) (list label))))
     (dolist (frame (frame-list))
       (let ((label (hotdesk--frame--get-label frame)))
@@ -583,7 +578,7 @@ delegates to the `revert-buffer-function' prepared by
                       (hotdesk--listing--get-name label) frame)))
             (when win
               (with-selected-window win
-                (revert-buffer :ignore-auto :noconfirm)))))))))
+                (hotdesk--listing--rebuild label (window-buffer win))))))))))
 
 ;;
 ;;  desktop integration
@@ -1029,9 +1024,10 @@ The buffers offerred for selection are restricted to those labelled for
 `selected-frame'."
   (interactive)
   (let* ((frame    (selected-frame))
+         (label    (hotdesk--frame--get-label frame))
          (current  (current-buffer))
-         (buffers  (seq-remove
-                    (lambda (b) (eq b current)) (hotdesk--frame--get-buffers frame)))
+         (buffers  (seq-remove (lambda (b) (eq b current))
+                               (hotdesk--label--get-buffers label)))
          (names    (mapcar #'buffer-name buffers))
          (default  (buffer-name (hotdesk--buffer--other current frame)))
          (default? (and (member default names) default))
@@ -1051,7 +1047,8 @@ The buffers offerred for selection are restricted to those labelled for
   (interactive)
   (let ((frame (selected-frame)))
     (if (frame-live-p frame)
-        (let ((buffer (hotdesk--listing--get-buffer-create frame)))
+        (let ((buffer (hotdesk--listing--get-buffer-create
+                       (hotdesk--frame--get-label frame))))
           (display-buffer buffer '(display-buffer-pop-up-window)))
       (message "%s" (hotdesk--format-prefix
                      "The frame is invalid or has been deleted.")))))
