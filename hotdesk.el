@@ -1155,11 +1155,12 @@ Optionally include a column for major modes if enabled."
                return (- idx col-offset)))))
 
 (defun hotdesk--label-checkbox-string (buffer label)
-  "Return appropriate checkbox string for LABEL based on BUFFER."
+  "Return the grid cell rendering for LABEL on BUFFER."
   (cond
-   ((not (hotdesk--buffer--allow-label-p buffer label)) "   ")
-   ((hotdesk--buffer--has-label buffer label)           "[x]")
-   (t                                                   "[ ]")))
+   ((not (hotdesk--buffer--allow-label-p buffer label))    "   ")
+   ((hotdesk--buffer--has-label buffer label)              "[x]")
+   ((member (buffer-name buffer) hotdesk-buffer-whitelist) " * ")
+   (t                                                      "[ ]")))
 
 (defun hotdesk--grid-editor--render-row (buffer labels)
   "Return a grid editor row for BUFFER with frame labels LABELS.
