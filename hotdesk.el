@@ -217,7 +217,8 @@ Add your own functions to customise labelling rules."
     (when label
       (let ((labels (hotdesk--buffer--get-labels buffer)))
         (unless (memq label labels)
-          (hotdesk--buffer--add-label buffer label))))))
+          (when (hotdesk--buffer--add-label buffer label)
+            (hotdesk-refresh label)))))))
 
 (defun hotdesk--mode--overload-key-bindings-enable ()
   "Assume default Emacs keys if `hotdesk-overload-default-keys' not nil."
@@ -381,19 +382,22 @@ If LABEL is nil, return the standard buffer list."
   (memq label (hotdesk--buffer--get-labels buffer)))
 
 (defun hotdesk--buffer--add-label (buffer label)
-  "Attempt to append LABEL to BUFFER's label list and trigger UI update."
+  "Attempt to append LABEL to BUFFER's label list.
+Return non-nil when the label is newly added, nil if it was already
+present or denied by `hotdesk-buffer-deny-label-predicates'."
   (when (hotdesk--buffer--allow-label-p buffer label)
     (unless (hotdesk--buffer--has-label buffer label)
       (let ((labels (hotdesk--buffer--get-labels buffer)))
         (hotdesk--buffer--set-labels buffer (cons label labels))
-        (hotdesk-refresh label)))))
+        t))))
 
 (defun hotdesk--buffer--del-label (buffer label)
-  "Remove LABEL from BUFFER's label list."
+  "Remove LABEL from BUFFER's label list.
+Return non-nil when the label was present and removed, nil otherwise."
   (when (hotdesk--buffer--has-label buffer label)
     (let ((labels (hotdesk--buffer--get-labels buffer)))
       (hotdesk--buffer--set-labels buffer (delq label labels))
-      (hotdesk-refresh label))))
+      t)))
 
 (defun hotdesk--buffer--is-comint-fontification-p (buffer)
   "Return non-nil if BUFFER is its base buffer's Comint fontification helper."
@@ -1003,6 +1007,7 @@ Return the new frame."
     (when label
       (progn
         (hotdesk--buffer--add-label (current-buffer) label)
+        (hotdesk-refresh label)
         (message "added label '%s' to %s" label (buffer-name))))))
 
 ;;
@@ -1019,6 +1024,7 @@ Return the new frame."
         (bury-buffer buffer)
         (switch-to-buffer (hotdesk--buffer--other buffer frame))
         (hotdesk--buffer--del-label buffer label)
+        (hotdesk-refresh label)
         (message "removed label '%s' from %s" label name)))))
 
 (defun hotdesk-switch-buffer ()
