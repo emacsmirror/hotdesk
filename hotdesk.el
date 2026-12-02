@@ -806,6 +806,9 @@ The editor is contolled with:
                               (hotdesk--list-editor--render-row source label))
                             flabels)))
                       (setq tabulated-list-format format)
+                      (unless (cl-find (car tabulated-list-sort-key) format
+                                       :key #'car :test #'equal)
+                        (setq tabulated-list-sort-key nil))
                       (setq tabulated-list-entries nil)
                       (tabulated-list-init-header)
                       (setq tabulated-list-entries entries)
