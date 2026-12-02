@@ -457,6 +457,20 @@ Optionally include a column for major modes if enabled."
                         (list name width t :pad-right 1)))
                     labels))))
     (setq tabulated-list-format columns)
+    (when-let ((name (car tabulated-list-sort-key)))
+      (unless (cl-find name columns :key #'car :test #'equal)
+        (setq tabulated-list-sort-key
+              (save-match-data
+                (when-let*
+                    (((string-match "\\`\\[[0-9]+\\]" name))
+                     (label-name (substring name (match-end 0)))
+                     (label-count
+                      (cl-find label-name labels
+                               :test #'equal
+                               :key (lambda (entry) (symbol-name (car entry))))))
+                  (cons (hotdesk--grid-editor--heading
+                         (car label-count) (cdr label-count))
+                        (cdr tabulated-list-sort-key)))))))
     (tabulated-list-init-header)))
 
 (defun hotdesk--grid-editor--label-index (col)
