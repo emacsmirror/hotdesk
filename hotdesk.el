@@ -515,8 +515,8 @@ Predicates are defined in `hotdesk-buffer-deny-label-predicates'."
   (other-buffer buffer t frame))
 
 (defun hotdesk--buffer--filter-is-user-buffer-p (buffer)
-  "Return t if BUFFER is a user-facing buffer (no leading space ' *...')."
-  (not (or (string-match-p "^\\ \\*.*$" (buffer-name buffer))
+  "Return non-nil if BUFFER is a user-facing buffer."
+  (not (or (string-prefix-p " " (buffer-name buffer))
            (hotdesk--buffer--is-comint-fontification-p buffer))))
 
 (defun hotdesk--buffer--filter-is-label-match-p (buffer label)
