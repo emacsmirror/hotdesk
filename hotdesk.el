@@ -86,6 +86,9 @@
 (defconst hotdesk--grid-editor-name "*Hotdesk Grid Editor*")
 (defconst hotdesk--list-editor-name "*Hotdesk List Editor*")
 
+(defvar hotdesk--grid-editor--refresh-timer nil
+  "Pending refresh of the grid editor after a buffer list update.")
+
 (defcustom hotdesk-frame-title-format "Hotdesk - %s"
   "Format string for frame title, where %s represents the frame's label."
   :type 'string
@@ -168,6 +171,8 @@ Add your own functions to customise labelling rules."
         (hotdesk--desktop--enable)
         (hotdesk--mode--buffer-hooks-enable)
         (hotdesk--mode--overload-key-bindings-enable)
+        (add-hook 'buffer-list-update-hook
+                  #'hotdesk--grid-editor--schedule-refresh)
         (add-hook 'hotdesk-grid-editor-mode-hook
                   #'hotdesk--grid-editor--mode-on-start)
         (add-hook 'hotdesk-list-editor-mode-hook
@@ -178,6 +183,11 @@ Add your own functions to customise labelling rules."
       (hotdesk--desktop--disable)
       (hotdesk--mode--buffer-hooks-disable)
       (hotdesk--mode--overload-key-bindings-disable)
+      (remove-hook 'buffer-list-update-hook
+                   #'hotdesk--grid-editor--schedule-refresh)
+      (when hotdesk--grid-editor--refresh-timer
+        (cancel-timer hotdesk--grid-editor--refresh-timer)
+        (setq hotdesk--grid-editor--refresh-timer nil))
       (remove-hook 'hotdesk-grid-editor-mode-hook
                    #'hotdesk--grid-editor--mode-on-start)
       (remove-hook 'hotdesk-list-editor-mode-hook
@@ -708,6 +718,31 @@ identifying `hotdesk-label'."
         (not hotdesk--grid-editor-show-mode-column))
   (hotdesk-refresh))
 
+(defun hotdesk--grid-editor--schedule-refresh ()
+  "Queue a buffer list check for the visible grid editor."
+  (when (and (not hotdesk--grid-editor--refresh-timer)
+             (get-buffer-window hotdesk--grid-editor-name 'visible))
+    (setq hotdesk--grid-editor--refresh-timer
+          (run-at-time 0 nil
+                       #'hotdesk--grid-editor--refresh-if-buffer-list-changed))))
+
+(defun hotdesk--grid-editor--refresh-if-buffer-list-changed ()
+  "Refresh the visible grid if its buffer identities or names have changed."
+  (setq hotdesk--grid-editor--refresh-timer nil)
+  (when-let ((window (get-buffer-window hotdesk--grid-editor-name 'visible)))
+    (with-current-buffer (window-buffer window)
+      (when (eq major-mode 'hotdesk-grid-editor-mode)
+        (let ((buffers (hotdesk--get-all-user-buffers))
+              (rendered-names (make-hash-table :test #'eq)))
+          (dolist (entry tabulated-list-entries)
+            (puthash (car entry) (aref (cadr entry) 0) rendered-names))
+          (unless (and (= (length buffers) (hash-table-count rendered-names))
+                       (cl-every (lambda (buffer)
+                                   (equal (buffer-name buffer)
+                                          (gethash buffer rendered-names)))
+                                 buffers))
+            (hotdesk--grid-editor--refresh)))))))
+
 (defun hotdesk--grid-editor--refresh ()
   "Refresh the contents of the current grid editor buffer."
   (let ((inhibit-read-only t))
@@ -730,7 +765,6 @@ The number '[n]' in the heading row gives the number of frames using that label.
 The editor is contolled with:
 \\{hotdesk-grid-editor-mode-map}"
   :interactive nil
-  (hotdesk--grid-editor--setup-columns)
   (hotdesk--grid-editor--refresh))
 
 (defun hotdesk-grid-editor-visit-buffer ()
@@ -757,8 +791,7 @@ The editor is contolled with:
             (hotdesk--buffer--del-label buffer label)
           (hotdesk--buffer--add-label buffer label))
         (hotdesk-refresh label)
-        (select-window grid)
-        (tabulated-list-print t t)))))
+        (select-window grid)))))
 
 (defun hotdesk-grid-editor-quit ()
   "Quit the hotdesk grid editor by killing its buffer."
