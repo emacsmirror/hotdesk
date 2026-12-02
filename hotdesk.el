@@ -305,6 +305,104 @@ running this hook; allocation and major mode setup are separate."
 ;;
 ;;  label functions
 ;;
+(defun hotdesk-rename (label new-label)
+  "Rename live LABEL to NEW-LABEL on all its buffers and frames.
+Preserve other buffer labels.  A frame name or title is updated only if
+it equals LABEL formatted with `hotdesk-frame-title-format'.
+Keep open buffer lists usable under the destination label.
+
+Both prompts complete existing labels; the destination also accepts a new name.
+If NEW-LABEL already exists, ask for confirmation before merging
+memberships.  During a merge, buffers denied NEW-LABEL lose LABEL but
+remain open with their other labels.  A rename to an unused label
+requires all new assignments to be permitted.
+Saved desktop files are unaffected."
+  (interactive
+   (let* ((labels (hotdesk--get-all-labels))
+          (current (hotdesk--frame--get-label (selected-frame))))
+     (unless labels
+       (user-error "%s" (hotdesk--format-prefix "no labels to rename")))
+     (let* ((name (completing-read (hotdesk--format-prefix "label to rename: ")
+                                   labels nil t (and current (symbol-name current))))
+            (label (cl-find name labels :key #'symbol-name :test #'equal)))
+       (unless label
+         (user-error "%s" (hotdesk--format-prefix "specify a label to rename")))
+       (list label
+             (intern (completing-read (format "rename %s to: " name) labels))))))
+  (unless (and new-label (symbolp new-label)
+               (not (string-empty-p (symbol-name new-label)))
+               (not (equal (symbol-name new-label) "<none>"))
+               (not (string-match-p "[[:space:]]" (symbol-name new-label))))
+    (user-error "%s" (hotdesk--format-prefix "specify a new label without spaces")))
+  (let* ((labels (hotdesk--get-all-labels))
+         (existing (if (memq new-label labels)
+                       new-label
+                     (cl-find (symbol-name new-label) labels :key #'symbol-name :test #'equal))))
+    (unless (memq label labels)
+      (user-error "%s" (hotdesk--format-prefix "unknown label %S" label)))
+    (unless (eq label existing)
+      (when (or (not existing)
+                (yes-or-no-p
+                 (hotdesk--format-prefix
+                  (concat "label %S already exists; merge %S into it?")
+                  existing label label existing)))
+        (hotdesk--label--rename label (or existing new-label) existing)))))
+
+(defun hotdesk--label--rename (label new-label merge)
+  "Replace LABEL with NEW-LABEL.
+If MERGE is non-nil, remove LABEL even where NEW-LABEL is denied."
+  (let* ((buffers (seq-filter
+                   (lambda (buffer)
+                     (and (hotdesk--buffer--has-label buffer label)
+                          (not (hotdesk--buffer--is-comint-fontification-p buffer))))
+                   (buffer-list)))
+         (frames (seq-filter (lambda (frame) (eq (hotdesk--frame--get-label frame) label))
+                             (frame-list)))
+         (old-title (when frames (format hotdesk-frame-title-format label)))
+         (new-title (when frames (format hotdesk-frame-title-format new-label)))
+         (listing (get-buffer (hotdesk--listing--get-name label)))
+         (listing-name (hotdesk--listing--get-name new-label))
+         (destination (get-buffer listing-name))
+         (blocked (seq-filter
+                   (lambda (buffer)
+                     (and (not (hotdesk--buffer--has-label buffer new-label))
+                          (not (hotdesk--buffer--allow-label-p buffer new-label))))
+                   buffers)))
+    (when (and blocked (not merge))
+      (user-error "%s" (hotdesk--format-prefix "label %S is denied for buffer %S"
+                                               new-label (buffer-name (car blocked)))))
+    (when (and destination
+               (not (with-current-buffer destination (derived-mode-p 'Buffer-menu-mode))))
+      (user-error "%s" (hotdesk--format-prefix "buffer %S already exists" listing-name)))
+    ;; Emacs reserves automatic names such as F1 on text terminals.
+    (when (and new-title
+               (let ((case-fold-search nil)) (string-match-p "\\`F[0-9]+\\'" new-title))
+               (seq-some (lambda (frame)
+                           (and (not (display-graphic-p frame))
+                                (equal (frame-parameter frame 'name) old-title)))
+                         frames))
+      (user-error "%s" (hotdesk--format-prefix "frame name %S is reserved" new-title)))
+    (dolist (buffer buffers)
+      (let ((labels (hotdesk--buffer--get-labels buffer)))
+        (hotdesk--buffer--set-labels
+         buffer (if (or (memq new-label labels) (memq buffer blocked))
+                    (remq label labels)
+                  (cl-substitute new-label label labels :test #'eq)))))
+    (dolist (frame frames)
+      (hotdesk--frame--set-label frame new-label)
+      (when (equal (frame-parameter frame 'name) old-title)
+        (set-frame-parameter frame 'name new-title))
+      (when (equal (frame-parameter frame 'title) old-title)
+        (set-frame-parameter frame 'title new-title)))
+    (hotdesk--listing--rename
+     (when (and listing (with-current-buffer listing (derived-mode-p 'Buffer-menu-mode)))
+       listing)
+     destination new-label)
+    (hotdesk-refresh new-label)
+    (when blocked
+      (message "Merged %S into %S; label %S was denied for: %s"
+               label new-label new-label (mapconcat #'buffer-name blocked ", ")))))
+
 (defun hotdesk-kill (label)
   "Close the buffers and frames for LABEL, prompting for it interactively.
 Prefill the minibuffer with the selected frame's label when it has one.
@@ -609,6 +707,28 @@ every invocation because Emacs `get-buffer-create' internals reset this to
                    (hotdesk--listing--rebuild label (current-buffer)))))
               buffer))))
     (list-buffers-noselect nil nil)))
+
+(defun hotdesk--listing--rename (source destination label)
+  "Keep listings open under LABEL after a rename or merge.
+When both SOURCE and DESTINATION exist, use the destination list in
+windows that showed the source list.  Preserve the source buffer if
+it was modified or has dependent indirect buffers."
+  (when source
+    (if destination
+        (progn
+          (dolist (window (get-buffer-window-list source nil t))
+            (let ((dedicated (window-dedicated-p window)))
+              (unwind-protect
+                  (progn
+                    (set-window-dedicated-p window nil)
+                    (set-window-buffer window destination))
+                (set-window-dedicated-p window dedicated))))
+          (when (and (not (buffer-modified-p source))
+                     (hotdesk--buffer--is-safe-to-close-p source))
+            (kill-buffer source)))
+      (with-current-buffer source (rename-buffer (hotdesk--listing--get-name label)))))
+  (when (or source destination)
+    (hotdesk--listing--get-buffer-create label)))
 
 (defun hotdesk--listing--rebuild (label buffer)
   "Reinitialise the contents of BUFFER to match the buffer list for LABEL."
