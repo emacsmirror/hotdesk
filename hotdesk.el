@@ -1035,13 +1035,13 @@ The buffers offerred for selection are restricted to those labelled for
          (default  (buffer-name (hotdesk--buffer--other current frame)))
          (default? (and (member default names) default))
          (prompt   (if default?
-                       (hotdesk--format-prefix "switch to buffer (default %s): "
-                        default)
+                       (hotdesk--format-prefix
+                        "switch to buffer (default %s): " default)
                      (hotdesk--format-prefix "switch to buffer: ")))
          (buf-name (completing-read prompt names
-                                   nil  ; predicate
-                                   nil  ; require-match
-                                   nil nil default)))
+                                    nil  ; predicate
+                                    nil  ; require-match
+                                    nil nil default)))
     (when buf-name
       (switch-to-buffer buf-name))))
 
