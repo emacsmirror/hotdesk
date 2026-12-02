@@ -146,6 +146,7 @@ Add your own functions to customise labelling rules."
   "C-c C-d g"   #'hotdesk-start-grid-editor
   "C-c C-d l"   #'hotdesk-start-list-editor
   "C-c C-d *"   #'hotdesk-frame-duplicate
+  "C-c C-d k"   #'hotdesk-label-kill
   "C-c C-d ="   #'hotdesk-get-buffer-labels
   "C-c C-d +"   #'hotdesk-add-buffer-label
   "C-c C-d -"   #'hotdesk-del-buffer-label
@@ -267,6 +268,95 @@ Include any `hotdesk-buffer-whitelist' buffers."
   (hotdesk-refresh))
 
 ;;
+;;  label functions
+;;
+(defun hotdesk-label-kill (label)
+  "Close the buffers and frames for LABEL, prompting for it interactively.
+Prefill the minibuffer with the selected frame's label when it has one.
+Remove LABEL from each buffer assigned it and kill the buffer if it has
+no other labels.  User buffers that did not have LABEL, including
+unlabeled buffers, are left alone.  A buffer can remain open if Emacs
+declines to kill it or a surviving indirect buffer still uses it.
+Comint's input-fontification buffer closes with its owner.
+
+Before removing labels or closing buffers, offer to save modified file
+buffers and non-file buffers that opt in via `buffer-offer-save'.
+Honor `buffer-save-without-query' for buffers expected to close.
+Declining to save discards the changes on close.  Exiting the upfront
+save prompts early leaves the workspace open and keeps any saves made.
+Skip the running-process confirmation for `shell-mode' buffers.
+
+Close frames labelled LABEL using `delete-frame'.  Open an unlabelled
+replacement if closing those frames would leave a non-daemon Emacs
+session without a usable frame."
+  (interactive
+   (let ((labels (hotdesk--get-all-labels))
+         (current (when-let ((label (hotdesk--frame--get-label (selected-frame))))
+                    (symbol-name label))))
+     (unless labels
+       (user-error "%s" (hotdesk--format-prefix "no labels to close")))
+     (let ((name
+            (completing-read
+             (hotdesk--format-prefix "kill frames and buffers for label: ")
+             labels nil t current)))
+       (list (unless (string-empty-p name) (intern name))))))
+  (unless (and label (symbolp label))
+    (user-error "%s" (hotdesk--format-prefix "specify a label to close")))
+  (let*
+      ((label-buffers
+        (seq-filter
+         (lambda (buffer)
+           (and (hotdesk--buffer--has-label buffer label)
+                (not (hotdesk--buffer--is-comint-fontification-p buffer))))
+         (buffer-list)))
+       (closing (seq-remove
+                 (lambda (buffer) (remq label (hotdesk--buffer--get-labels buffer)))
+                 label-buffers))
+       (save-ticks (hotdesk--buffer--save-before-kill closing))
+       (base-buffers nil))
+    ;; Remove labels and close indirect buffers before their base buffers.
+    (dolist (buffer label-buffers)
+      (when (and (buffer-live-p buffer)
+                 (hotdesk--buffer--has-label buffer label))
+        (hotdesk--buffer--del-label buffer label)
+        (when (and (buffer-live-p buffer)
+                   (not (hotdesk--buffer--get-labels buffer)))
+          (if (buffer-base-buffer buffer)
+              (hotdesk--buffer--kill buffer)
+            (push buffer base-buffers)))))
+    ;; Recheck for user indirect buffers that stayed open before killing a base.
+    (dolist (buffer base-buffers)
+      (when (and (buffer-live-p buffer)
+                 (not (hotdesk--buffer--get-labels buffer))
+                 (hotdesk--buffer--is-safe-to-close-p buffer))
+        (hotdesk--buffer--kill buffer (alist-get buffer save-ticks)))))
+  (let*
+      ((frames (frame-list))
+       (labelled (seq-filter
+                  (lambda (frame) (eq label (hotdesk--frame--get-label frame)))
+                  frames)))
+    (when (and labelled
+               (not (daemonp))
+               (not (seq-some
+                      (lambda (frame)
+                       (and (not (memq frame labelled))
+                            (frame-visible-p frame)
+                            (not (frame-parent frame))
+                            (not (frame-parameter frame 'delete-before))))
+                     frames)))
+      (make-frame '((hotdesk-tag . nil) (visibility . t) (minibuffer . t)
+                    (parent-frame . nil) (delete-before . nil))))
+    ;; Close frames that borrow a minibuffer before closing its owner.
+    (dolist (frame
+             (seq-sort-by
+              (lambda (frame)
+                (if (eq frame (window-frame (minibuffer-window frame))) 1 0))
+              #'< labelled))
+      (when (frame-live-p frame)
+        (delete-frame frame (daemonp)))))
+  (hotdesk-refresh label))
+
+;;
 ;;  buffer functions
 ;;
 (defun hotdesk--buffer--deny-label-buffer-list-p (buffer _label)
@@ -306,6 +396,107 @@ Include any `hotdesk-buffer-whitelist' buffers."
       (hotdesk--buffer--set-labels buffer (delq label labels))
       (hotdesk-refresh label))))
 
+(defun hotdesk--buffer--is-comint-fontification-p (buffer)
+  "Return non-nil if BUFFER is its base buffer's Comint fontification helper."
+  (when-let ((base (buffer-base-buffer buffer)))
+    (and (fboundp 'comint-indirect-buffer)
+         (with-current-buffer base
+           (eq buffer (comint-indirect-buffer t))))))
+
+(defun hotdesk--buffer--is-save-candidate-p (buffer closing)
+  "Return non-nil if BUFFER can be considered for saving before closing.
+CLOSING is the list of buffers scheduled to close.  A user indirect
+buffer outside that list keeps BUFFER out of the save prompts."
+  (not (seq-some
+        (lambda (other)
+          (and (eq (buffer-base-buffer other) buffer)
+               (not (memq other closing))
+               (not (hotdesk--buffer--is-comint-fontification-p other))))
+        (buffer-list))))
+
+(defun hotdesk--buffer--is-safe-to-close-p (buffer)
+  "Return non-nil if no user indirect buffer still depends on BUFFER.
+Check after attempting to close the scheduled indirect buffers."
+  (not (seq-some
+        (lambda (other)
+          (and (eq (buffer-base-buffer other) buffer)
+               (not (hotdesk--buffer--is-comint-fontification-p other))))
+        (buffer-list))))
+
+(defun hotdesk--buffer--save-for-kill (buffer)
+  "Save BUFFER and abort the close if it is still modified."
+  (with-current-buffer buffer
+    (save-buffer))
+  (when (and (buffer-live-p buffer) (buffer-modified-p buffer))
+    (user-error "%s" (hotdesk--format-prefix "Buffer %S is still modified"
+                                             (buffer-name buffer)))))
+
+(defun hotdesk--buffer--save-before-kill (buffers)
+  "Offer to save BUFFERS that are expected to close.
+Return an alist of buffers and the modification ticks covered by the
+save prompts.  Signal `quit' if the save questions are exited early."
+  (let ((closing
+         (seq-filter
+          (lambda (buffer) (hotdesk--buffer--is-save-candidate-p buffer buffers))
+          buffers)))
+    (dolist (buffer closing)
+      (when (and (buffer-live-p buffer)
+                 (buffer-modified-p buffer)
+                 (buffer-local-value 'buffer-save-without-query buffer))
+        (hotdesk--buffer--save-for-kill buffer)))
+    (let ((saveable (files--buffers-needing-to-be-saved
+                     (lambda () (memq (current-buffer) closing))))
+          (ticks nil)
+          (complete nil))
+      (map-y-or-n-p
+       (lambda (buffer)
+         (when (and (buffer-live-p buffer) (buffer-modified-p buffer))
+           (setf (alist-get buffer ticks) (buffer-chars-modified-tick buffer))
+           (if-let ((file (buffer-file-name buffer)))
+               (hotdesk--format-prefix "Save file %s? " file)
+             (hotdesk--format-prefix "Save buffer %s? " (buffer-name buffer)))))
+       #'hotdesk--buffer--save-for-kill
+       ;; Emacs stops requesting buffers if the user exits the questions early.
+       (lambda ()
+         (if saveable
+             (pop saveable)
+           (setq complete t)
+           nil))
+       '("buffer" "buffers" "save"))
+      (unless complete (signal 'quit nil))
+      ticks)))
+
+(defun hotdesk--buffer--kill (buffer &optional save-tick)
+  "Kill BUFFER, skipping shell process queries.
+Skip a second save prompt if BUFFER's text still matches SAVE-TICK
+from the save round.  Recheck opted-in non-file buffers with later edits."
+  ;; Emacs's kill-time save prompt only handles file-visiting buffers.
+  (when (and (not (buffer-file-name buffer))
+             (not (buffer-base-buffer buffer))
+             (buffer-modified-p buffer)
+             (not (eql save-tick (buffer-chars-modified-tick buffer)))
+             (or (buffer-local-value 'buffer-offer-save buffer)
+                 (buffer-local-value 'buffer-save-without-query buffer)))
+    (hotdesk--buffer--save-before-kill (list buffer)))
+  (when (buffer-live-p buffer)
+    (let* ((shell-proc (with-current-buffer buffer
+                         (and (derived-mode-p 'shell-mode)
+                              (get-buffer-process buffer))))
+           (will-ask (and shell-proc (process-query-on-exit-flag shell-proc)))
+           (ask-save (symbol-function 'kill-buffer--possibly-save)))
+      (unwind-protect
+          (progn
+            (when will-ask (set-process-query-on-exit-flag shell-proc nil))
+            (cl-letf
+                (((symbol-function 'kill-buffer--possibly-save)
+                  (lambda (target)
+                    (or
+                     (and (eq target buffer)
+                          (eql save-tick (buffer-chars-modified-tick target)))
+                     (funcall ask-save target)))))
+              (kill-buffer buffer)))
+        (when will-ask (set-process-query-on-exit-flag shell-proc will-ask))))))
+
 (defun hotdesk--buffer--allow-label-p (buffer label)
   "Return non-nil if all predicates permit assignment of LABEL to BUFFER.
 Predicates are defined in `hotdesk-buffer-deny-label-predicates'."
@@ -326,7 +517,8 @@ Predicates are defined in `hotdesk-buffer-deny-label-predicates'."
 
 (defun hotdesk--buffer--filter-is-user-buffer-p (buffer)
   "Return t if BUFFER is a user-facing buffer (no leading space ' *...')."
-  (not (string-match-p "^\\ \\*.*$" (buffer-name buffer))))
+  (not (or (string-match-p "^\\ \\*.*$" (buffer-name buffer))
+           (hotdesk--buffer--is-comint-fontification-p buffer))))
 
 (defun hotdesk--buffer--filter-is-label-match-p (buffer label)
   "Return t if BUFFER has a LABEL matching the current frame.
@@ -673,10 +865,10 @@ The editor is contolled with:
           (delq nil (mapcar #'hotdesk--frame--get-label (frame-list)))))
         (buffer-labels
          (delete-dups
-          (apply #'append
-                 (mapcar (lambda (buffer)
-                           (hotdesk--buffer--get-labels buffer))
-                         (buffer-list))))))
+          (mapcan (lambda (buffer)
+                    (unless (hotdesk--buffer--is-comint-fontification-p buffer)
+                      (copy-sequence (hotdesk--buffer--get-labels buffer))))
+                  (buffer-list)))))
     (sort (delete-dups (append frame-labels buffer-labels)) #'string-lessp)))
 
 (defun hotdesk-get-frame-label ()
