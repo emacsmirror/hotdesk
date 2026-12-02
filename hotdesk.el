@@ -164,7 +164,7 @@ Add your own functions to customise labelling rules."
   "C-c C-d *"   #'hotdesk-frame-duplicate
   "C-c C-d >"   #'hotdesk-export
   "C-c C-d <"   #'hotdesk-import
-  "C-c C-d k"   #'hotdesk-label-kill
+  "C-c C-d k"   #'hotdesk-kill
   "C-c C-d ="   #'hotdesk-get-buffer-labels
   "C-c C-d +"   #'hotdesk-add-buffer-label
   "C-c C-d -"   #'hotdesk-del-buffer-label
@@ -305,7 +305,7 @@ running this hook; allocation and major mode setup are separate."
 ;;
 ;;  label functions
 ;;
-(defun hotdesk-label-kill (label)
+(defun hotdesk-kill (label)
   "Close the buffers and frames for LABEL, prompting for it interactively.
 Prefill the minibuffer with the selected frame's label when it has one.
 Remove LABEL from each buffer assigned it and kill the buffer if it has
