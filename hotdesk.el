@@ -714,7 +714,7 @@ identifying `hotdesk-label'."
             (mapcar (lambda (buffer)
                       (hotdesk--grid-editor--render-row buffer labels))
                     buffers))
-      (tabulated-list-print t t))))
+      (tabulated-list-print t))))
 
 (define-derived-mode hotdesk-grid-editor-mode tabulated-list-mode
   "Hotdesk Grid Editor"
