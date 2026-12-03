@@ -1035,7 +1035,8 @@ Start a new shell process only when the saved directory is available."
     (when-let* ((directory (plist-get misc :dir))
                 ((stringp directory))
                 (default-directory
-                  (file-name-as-directory (expand-file-name directory desktop-dirname)))
+                 (file-name-as-directory
+                  (expand-file-name directory desktop-dirname)))
                 ((file-directory-p default-directory)))
       (let ((buffer (generate-new-buffer name))
             (restored nil))
@@ -1061,13 +1062,46 @@ Only install the saver when hotdesk's handler will read its data."
   (let ((hotdesk--desktop--busy t))
     (apply restore args)))
 
+(defun hotdesk--desktop--filter-frame-name (parameter
+                                            _filtered parameters _saving)
+  "Keep the frame name in PARAMETER unless it is reserved on a terminal.
+Use PARAMETERS to distinguish graphical frames from terminal frames.
+Emacs rejects names like F1 when setting the name of a terminal frame."
+  (let ((name (cdr parameter))
+        (case-fold-search nil))
+    (not (and (stringp name)
+              (string-match-p "\\`F[0-9]+\\'" name)
+              (or (frameset-switch-to-tty-p parameters)
+                  (and (not (alist-get 'display parameters))
+                       (not (frameset-switch-to-gui-p parameters))))))))
+
+(defun hotdesk--desktop--frame-filters ()
+  "Return desktop frame filters that keep frame names by default.
+Replace the inherited `name' exclusion without changing custom filters."
+  (let ((rule (assq 'name frameset-filter-alist)))
+    (if (or (not rule)
+            (and (eq (cdr rule) :never)
+                 (eq rule (assq 'name frameset-persistent-filter-alist))))
+        (cons '(name . hotdesk--desktop--filter-frame-name)
+              frameset-filter-alist)
+      frameset-filter-alist)))
+
+(defun hotdesk--desktop--with-frame-filters (function &rest args)
+  "Call desktop FUNCTION with ARGS using hotdesk's frame filters."
+  (let ((frameset-filter-alist (hotdesk--desktop--frame-filters)))
+    (apply function args)))
+
 (defun hotdesk--desktop--enable ()
-  "Enable desktop label and shell persistence for `hotdesk-mode'."
+  "Enable desktop label, frame name, and shell persistence for `hotdesk-mode'."
   (when (fboundp 'desktop-read)
     (advice-add 'desktop-read
                 :around #'hotdesk--desktop--disable-labelling)
     (advice-add 'desktop-create-buffer
-                :around #'hotdesk--desktop--disable-labelling))
+                 :around #'hotdesk--desktop--disable-labelling))
+  (advice-add 'desktop-save-frameset
+              :around #'hotdesk--desktop--with-frame-filters)
+  (advice-add 'desktop-restore-frameset
+              :around #'hotdesk--desktop--with-frame-filters)
   (when (boundp 'desktop-locals-to-save)
     (unless (memq 'hotdesk-tag desktop-locals-to-save)
       (add-to-list 'desktop-locals-to-save 'hotdesk-tag)))
@@ -1084,7 +1118,11 @@ Only install the saver when hotdesk's handler will read its data."
     (advice-remove 'desktop-read
                    #'hotdesk--desktop--disable-labelling)
     (advice-remove 'desktop-create-buffer
-                   #'hotdesk--desktop--disable-labelling))
+                    #'hotdesk--desktop--disable-labelling))
+  (advice-remove 'desktop-save-frameset
+                 #'hotdesk--desktop--with-frame-filters)
+  (advice-remove 'desktop-restore-frameset
+                 #'hotdesk--desktop--with-frame-filters)
   (when (boundp 'desktop-locals-to-save)
     (setq desktop-locals-to-save
           (remove 'hotdesk-tag desktop-locals-to-save)))
@@ -1142,13 +1180,13 @@ Only install the saver when hotdesk's handler will read its data."
        (not (frame-parameter frame 'desktop-dont-save))))
 
 (defun hotdesk--persistence--export-frame-filters ()
-  "Return desktop frame filters that preserve the hotdesk label on export."
-  (cons '(hotdesk-tag . nil) frameset-filter-alist))
+  "Return desktop frame filters that preserve names and the hotdesk label."
+  (cons '(hotdesk-tag . nil) (hotdesk--desktop--frame-filters)))
 
 (defun hotdesk--persistence--import-frame-filters ()
-  "Return frame filters that apply the hotdesk label and omit environment."
+  "Return frame filters that retain names, apply labels, and omit environment."
   (append '((hotdesk-tag . nil) (environment . :never))
-          frameset-filter-alist))
+          (hotdesk--desktop--frame-filters)))
 
 ;;
 ;;  export functions
