@@ -25,6 +25,38 @@
         (unless mode-was-enabled (hotdesk-mode -1))
         (hotdesk--frame--set-label frame label)))))
 
+(ert-deftest hotdesk-buffer-label-frame-change-only-switches-list ()
+  (let ((labelled (generate-new-buffer "label-test-visible-labelled"))
+        (unlabelled (generate-new-buffer "label-test-visible-unlabelled")))
+    (unwind-protect
+        (hotdesk--test-buffer-label--with-mode
+         (lambda (frame)
+           (delete-other-windows)
+           (hotdesk--buffer--set-labels labelled '(label-test-x))
+           (switch-to-buffer labelled)
+           (let ((unlabelled-window (split-window-right))
+                 (list-window (split-window-below)))
+             (set-window-buffer unlabelled-window unlabelled)
+             (set-window-buffer list-window
+                                (hotdesk--listing--get-buffer-create 'label-test-x))
+             (let ((completing-read-function (lambda (&rest _) "label-test-y")))
+               (cl-letf (((symbol-function 'set-frame-name) #'ignore))
+                 (call-interactively #'hotdesk-frame-set-label)))
+             (should (eq (hotdesk--frame--get-label frame) 'label-test-y))
+             (should (eq (window-buffer (selected-window)) labelled))
+             (should (eq (window-buffer unlabelled-window) unlabelled))
+             (should (equal (hotdesk--buffer--get-labels labelled) '(label-test-x)))
+             (should-not (hotdesk--buffer--get-labels unlabelled))
+             (with-current-buffer (window-buffer list-window)
+               (should (equal (buffer-name) "*Buffer List: label-test-y*"))
+               (should (eq major-mode 'Buffer-menu-mode))
+               (should-not (assq labelled tabulated-list-entries))
+               (should-not (assq unlabelled tabulated-list-entries))))))
+      (dolist (buffer (list labelled unlabelled
+                            "*Buffer List: label-test-x*"
+                            "*Buffer List: label-test-y*"))
+        (when (get-buffer buffer) (kill-buffer buffer))))))
+
 (ert-deftest hotdesk-buffer-label-switching-preserves-creation-label ()
   (let ((target nil))
     (unwind-protect

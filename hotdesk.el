@@ -348,12 +348,9 @@ running this hook; allocation and major mode setup are separate."
   "Set the current frame label, or remove label if user selection is '<none>'.
 Input cannot contain spaces.
 
-Assign the new label to the visible windows of the frame, set the frame title
-using the new label, and replace any existing \"*Buffer List: <oldlabel>*\"
-window with a fresh one \"*Buffer List: <newlabel>*\".
-
-This does not assign the new label to *all* existing buffers of the current
-frame (ie. not a rename), which increases flexibility when reorganising labels."
+The label selects the frame's buffer list without changing any buffer labels.
+Set the frame title using the new label and switch any open buffer list for
+the previous label to the new one."
   (interactive)
   (let* ((frame   (selected-frame))
          (options (append (hotdesk--mode--get-all-labels) '("<none>")))
@@ -381,18 +378,12 @@ frame (ie. not a rename), which increases flexibility when reorganising labels."
                             (hotdesk--listing--get-name old)))
                (new-name  (hotdesk--listing--get-name label)))
 
-          ;; Update visible buffers with the new label
-          (dolist (win (window-list frame nil))
-            (let ((buf (window-buffer win)))
-              (when (hotdesk--buffer--allow-label-p buf label)
-                (hotdesk--buffer--add-label buf label))))
-
           ;; Set the new frame label and title
           (hotdesk--frame--set-label frame label)
           (set-frame-name new-title)
 
           (when old-name
-            ;; Replace old buffer associations with new ones
+            ;; Switch open buffer lists to the new label
             (dolist (win (window-list frame))
               (when (string= (buffer-name (window-buffer win)) old-name)
                 (set-window-buffer win (get-buffer-create new-name))))
@@ -403,7 +394,7 @@ frame (ie. not a rename), which increases flexibility when reorganising labels."
                          (not (memq old (hotdesk--mode--get-all-labels))))
                 (kill-buffer old-buffer))))
 
-          ;; Refresh to reflect new frame and buffer label setup
+          ;; Refresh to reflect the new frame label
           (hotdesk-mode-refresh label)))))))
 
 (defun hotdesk-frame-del-label ()
