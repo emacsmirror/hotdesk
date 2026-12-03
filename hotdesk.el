@@ -1031,13 +1031,47 @@ If LABEL is nil, refresh listings on all frames."
 ;;
 ;;  desktop integration
 ;;
+(defun hotdesk--desktop--save-shell-buffer (directory)
+  "Return the shell's working directory for a desktop saved in DIRECTORY."
+  (list :dir (desktop-file-name default-directory directory)))
+
+(defun hotdesk--desktop--restore-shell-buffer (_file name misc)
+  "Restore shell buffer NAME in the working directory saved in MISC.
+Reuse an existing shell buffer, and skip names in use by other buffers.
+Start a new shell process only when the saved directory is available."
+  (if-let ((buffer (get-buffer name)))
+      (when (eq (buffer-local-value 'major-mode buffer) 'shell-mode) buffer)
+    (when-let* ((directory (plist-get misc :dir))
+                ((stringp directory))
+                (default-directory
+                  (file-name-as-directory (expand-file-name directory desktop-dirname)))
+                ((file-directory-p default-directory)))
+      (let ((buffer (generate-new-buffer name))
+            (restored nil))
+        (unwind-protect
+            (setq restored (save-window-excursion (shell buffer)))
+          (unless restored
+            (when-let ((process (get-buffer-process buffer)))
+              (set-process-query-on-exit-flag process nil))
+            (kill-buffer buffer)))))))
+
+(defun hotdesk--desktop--setup-shell-buffer ()
+  "Enable desktop saving for a shell buffer without a custom save setting.
+Only install the saver when hotdesk's handler will read its data."
+  (when (and (eq major-mode 'shell-mode)
+             (eq (cdr (assq 'shell-mode desktop-buffer-mode-handlers))
+                 #'hotdesk--desktop--restore-shell-buffer)
+             (not (local-variable-p 'desktop-save-buffer))
+             (not desktop-save-buffer))
+    (setq-local desktop-save-buffer #'hotdesk--desktop--save-shell-buffer)))
+
 (defun hotdesk--desktop--disable-labelling (restore &rest args)
   "Call desktop RESTORE with ARGS, preserving its label assignments."
   (let ((hotdesk--desktop--busy t))
     (apply restore args)))
 
 (defun hotdesk--desktop--enable ()
-  "When desktop features available, persist labels and manage hook advice."
+  "Enable desktop label and shell persistence for `hotdesk-mode'."
   (when (fboundp 'desktop-read)
     (advice-add 'desktop-read
                 :around #'hotdesk--desktop--disable-labelling)
@@ -1045,10 +1079,16 @@ If LABEL is nil, refresh listings on all frames."
                 :around #'hotdesk--desktop--disable-labelling))
   (when (boundp 'desktop-locals-to-save)
     (unless (memq 'hotdesk-tag desktop-locals-to-save)
-      (add-to-list 'desktop-locals-to-save 'hotdesk-tag))))
+      (add-to-list 'desktop-locals-to-save 'hotdesk-tag)))
+  (unless (assq 'shell-mode desktop-buffer-mode-handlers)
+    (push '(shell-mode . hotdesk--desktop--restore-shell-buffer)
+          desktop-buffer-mode-handlers))
+  (add-hook 'shell-mode-hook #'hotdesk--desktop--setup-shell-buffer 90)
+  (dolist (buffer (buffer-list))
+    (with-current-buffer buffer (hotdesk--desktop--setup-shell-buffer))))
 
 (defun hotdesk--desktop--disable ()
-  "When desktop features available, undo label persist and advice."
+  "Disable the desktop integration installed by `hotdesk-mode'."
   (when (fboundp 'desktop-read)
     (advice-remove 'desktop-read
                    #'hotdesk--desktop--disable-labelling)
@@ -1056,7 +1096,15 @@ If LABEL is nil, refresh listings on all frames."
                    #'hotdesk--desktop--disable-labelling))
   (when (boundp 'desktop-locals-to-save)
     (setq desktop-locals-to-save
-          (remove 'hotdesk-tag desktop-locals-to-save))))
+          (remove 'hotdesk-tag desktop-locals-to-save)))
+  (remove-hook 'shell-mode-hook #'hotdesk--desktop--setup-shell-buffer)
+  (setq desktop-buffer-mode-handlers
+        (remove '(shell-mode . hotdesk--desktop--restore-shell-buffer)
+                desktop-buffer-mode-handlers))
+  (dolist (buffer (buffer-list))
+    (with-current-buffer buffer
+      (when (eq desktop-save-buffer #'hotdesk--desktop--save-shell-buffer)
+        (kill-local-variable 'desktop-save-buffer)))))
 
 ;;
 ;;  persistence functions for import/export
