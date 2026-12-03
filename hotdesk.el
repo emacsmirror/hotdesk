@@ -129,6 +129,32 @@ Add your own functions to customise labelling rules."
   :group 'hotdesk)
 
 ;;
+;;  hotdesk
+;;
+
+;;
+;;  convenience api
+;;
+(defalias 'hotdesk-rename   'hotdesk-label-rename)
+(defalias 'hotdesk-kill     'hotdesk-label-kill)
+
+;;
+;;  legacy aliases for 1.0.0
+;;
+(defalias 'hotdesk-get-frame-label   'hotdesk-frame-get-label)
+(defalias 'hotdesk-set-frame-label   'hotdesk-frame-set-label)
+(defalias 'hotdesk-del-frame-label   'hotdesk-frame-del-label)
+(defalias 'hotdesk-set-frame-title   'hotdesk-frame-set-title)
+(defalias 'hotdesk-get-buffer-labels 'hotdesk-buffer-get-labels)
+(defalias 'hotdesk-add-buffer-label  'hotdesk-buffer-add-label)
+(defalias 'hotdesk-del-buffer-label  'hotdesk-buffer-del-label)
+(defalias 'hotdesk-switch-buffer     'hotdesk-buffer-switch)
+(defalias 'hotdesk-show-listing      'hotdesk-listing-show)
+(defalias 'hotdesk-start-grid-editor 'hotdesk-grid-editor-start)
+(defalias 'hotdesk-start-list-editor 'hotdesk-list-editor-start)
+(defalias 'hotdesk-refresh           'hotdesk-mode-refresh)
+
+;;
 ;;  hotdesk mode
 ;;
 (defvar-keymap hotdesk-list-editor-mode-map
@@ -137,7 +163,7 @@ Add your own functions to customise labelling rules."
   "<SPC>" #'hotdesk-list-editor-toggle-label
   "x"     #'hotdesk-list-editor-toggle-label
   "q"     #'hotdesk-list-editor-quit
-  "g"     #'hotdesk-refresh)
+  "g"     #'hotdesk-mode-refresh)
 
 (defvar-keymap hotdesk-grid-editor-mode-map
   :doc "Keymap for hotdesk-grid-editor-mode."
@@ -147,33 +173,37 @@ Add your own functions to customise labelling rules."
   "x"     #'hotdesk-grid-editor-toggle-label
   "RET"   #'hotdesk-grid-editor-visit-buffer
   "q"     #'hotdesk-grid-editor-quit
-  "g"     #'hotdesk-refresh)
+  "g"     #'hotdesk-mode-refresh)
 
 (defvar-keymap hotdesk-mode-map
   :doc "Keymap for `hotdesk-mode', a global minor mode for per-frame buffer
  groups."
   ;; Do not set :parent for a global minor mode map.
-  "C-c C-d ?"   #'hotdesk-get-frame-label
-  "C-c C-d !"   #'hotdesk-set-frame-label
-  "C-c C-d @"   #'hotdesk-set-frame-title
-  "C-c C-d $"   #'hotdesk-del-frame-label
-  "C-c C-d C-b" #'hotdesk-show-listing
-  "C-c C-d b"   #'hotdesk-switch-buffer
-  "C-c C-d g"   #'hotdesk-start-grid-editor
-  "C-c C-d l"   #'hotdesk-start-list-editor
+  "C-c C-d ?"   #'hotdesk-frame-get-label
+  "C-c C-d !"   #'hotdesk-frame-set-label
+  "C-c C-d @"   #'hotdesk-frame-set-title
+  "C-c C-d $"   #'hotdesk-frame-del-label
+  "C-c C-d C-b" #'hotdesk-listing-show
+  "C-c C-d b"   #'hotdesk-buffer-switch
+  "C-c C-d g"   #'hotdesk-grid-editor-start
+  "C-c C-d l"   #'hotdesk-list-editor-start
   "C-c C-d *"   #'hotdesk-frame-duplicate
   "C-c C-d >"   #'hotdesk-export
   "C-c C-d <"   #'hotdesk-import
-  "C-c C-d k"   #'hotdesk-kill
-  "C-c C-d ="   #'hotdesk-get-buffer-labels
-  "C-c C-d +"   #'hotdesk-add-buffer-label
-  "C-c C-d -"   #'hotdesk-del-buffer-label
-  "C-c C-d r"   #'hotdesk-refresh)
+  "C-c C-d r"   #'hotdesk-label-rename
+  "C-c C-d k"   #'hotdesk-label-kill
+  "C-c C-d ="   #'hotdesk-buffer-get-labels
+  "C-c C-d +"   #'hotdesk-buffer-add-label
+  "C-c C-d -"   #'hotdesk-buffer-del-label)
 
 (defgroup hotdesk nil
   "Frame-centric buffer management for Emacs."
   :prefix "hotdesk-"
   :group 'convenience)
+
+;;
+;;  mode functions
+;;
 
 ;;;###autoload
 (define-minor-mode hotdesk-mode
@@ -193,7 +223,7 @@ Add your own functions to customise labelling rules."
         (add-hook 'hotdesk-list-editor-mode-hook
                   #'hotdesk--list-editor--mode-on-start)
         (add-hook 'after-delete-frame-functions
-                  #'hotdesk--mode-on-frame-deleted))
+                  #'hotdesk--mode--on-frame-deleted))
     (progn
       (hotdesk--desktop--disable)
       (hotdesk--mode--buffer-hooks-disable)
@@ -208,26 +238,31 @@ Add your own functions to customise labelling rules."
       (remove-hook 'hotdesk-list-editor-mode-hook
                    #'hotdesk--list-editor--mode-on-start)
       (remove-hook 'after-delete-frame-functions
-                   #'hotdesk--mode-on-frame-deleted))))
+                   #'hotdesk--mode--on-frame-deleted))))
 
-(defun hotdesk--mode-on-frame-deleted (_frame)
-  "Call `hotdesk-refresh' after FRAME is removed from `frame-list'."
-  (hotdesk-refresh))
+(defun hotdesk-mode-refresh (&optional label)
+  "Update listing buffer and LABEL related UI buffers."
+  (interactive)
+  (progn
+    (hotdesk--listing--refresh label)
+    (let ((list (get-buffer hotdesk--list-editor-name)))
+      (when (buffer-live-p list)
+        (with-current-buffer list
+          (hotdesk--list-editor--refresh))))
+    (let ((grid (get-buffer hotdesk--grid-editor-name)))
+      (when (buffer-live-p grid)
+        (with-current-buffer grid
+          (hotdesk--grid-editor--refresh))))))
 
-(defun hotdesk--grid-editor--mode-on-start ()
-  "Update minor mode line for hotdesk in grid editor."
-  (setq-local minor-mode-alist
-              (assq-delete-all 'hotdesk-mode minor-mode-alist)))
-
-(defun hotdesk--list-editor--mode-on-start ()
-  "Update minor mode line for hotdesk in list editor."
-  (setq-local minor-mode-alist
-              (assq-delete-all 'hotdesk-mode minor-mode-alist)))
+(defun hotdesk--mode--on-frame-deleted (_frame)
+  "Call `hotdesk-mode-refresh' after FRAME is removed from `frame-list'."
+  (hotdesk-mode-refresh))
 
 (defun hotdesk--mode--buffer-hooks-enable ()
   "Enable automatic labelling for buffers when mode enabled."
   (unless hotdesk--mode--seen-buffers
-    (setq hotdesk--mode--seen-buffers (make-hash-table :test #'eq :weakness 'key))
+    (setq hotdesk--mode--seen-buffers
+          (make-hash-table :test #'eq :weakness 'key))
     (dolist (buffer (buffer-list))
       (puthash buffer t hotdesk--mode--seen-buffers)))
   (add-hook 'after-change-major-mode-hook
@@ -266,13 +301,13 @@ running this hook; allocation and major mode setup are separate."
                    (zerop buffer-display-count)
                    (not (local-variable-p 'hotdesk-tag))
                    (hotdesk--buffer--add-label buffer label))
-          (hotdesk-refresh label))))))
+          (hotdesk-mode-refresh label))))))
 
 (defun hotdesk--mode--overload-key-bindings-enable ()
   "Assume default Emacs keys if `hotdesk-overload-default-keys' not nil."
   (when hotdesk-overload-default-keys
-    (global-set-key (kbd "C-x C-b") #'hotdesk-show-listing)
-    (global-set-key (kbd "C-x b")   #'hotdesk-switch-buffer)))
+    (global-set-key (kbd "C-x C-b") #'hotdesk-listing-show)
+    (global-set-key (kbd "C-x b")   #'hotdesk-buffer-switch)))
 
 (defun hotdesk--mode--overload-key-bindings-disable ()
   "Restore default Emacs keys if `hotdesk-overload-default-keys' not nil."
@@ -280,9 +315,150 @@ running this hook; allocation and major mode setup are separate."
     (global-set-key (kbd "C-x C-b") #'list-buffers)
     (global-set-key (kbd "C-x b")   #'switch-to-buffer)))
 
+(defun hotdesk--mode--format-prefix (format-string &rest args)
+  "Format FORMAT-STRING with ARGS and prefix it with \"[hotdesk] \"."
+  (apply #'format-message (concat "[hotdesk] " format-string) args))
+
+(defun hotdesk--mode--get-all-user-buffers ()
+  "Return the global `buffer-list' filtered for user buffers."
+  (seq-filter #'hotdesk--buffer--filter-is-user-buffer-p (buffer-list)))
+
+(defun hotdesk--mode--get-all-labels ()
+  "Return a sorted list of unique labels from both frames and buffers."
+  (let ((frame-labels
+         (delete-dups
+          (delq nil (mapcar #'hotdesk--frame--get-label (frame-list)))))
+        (buffer-labels
+         (delete-dups
+          (mapcan (lambda (buffer)
+                    (unless (hotdesk--buffer--is-comint-fontification-p buffer)
+                      (copy-sequence (hotdesk--buffer--get-labels buffer))))
+                  (buffer-list)))))
+    (sort (delete-dups (append frame-labels buffer-labels)) #'string-lessp)))
+
 ;;
 ;;  frame functions
 ;;
+(defun hotdesk-frame-get-label ()
+  "Identify and display the current frame's label."
+  (interactive)
+  (message "%S" (hotdesk--frame--get-label (selected-frame))))
+
+(defun hotdesk-frame-set-label ()
+  "Set the current frame label, or remove label if user selection is '<none>'.
+Input cannot contain spaces.
+
+Assign the new label to the visible windows of the frame, set the frame title
+using the new label, and replace any existing \"*Buffer List: <oldlabel>*\"
+window with a fresh one \"*Buffer List: <newlabel>*\".
+
+This does not assign the new label to *all* existing buffers of the current
+frame (ie. not a rename), which increases flexibility when reorganising labels."
+  (interactive)
+  (let* ((frame   (selected-frame))
+         (options (append (hotdesk--mode--get-all-labels) '("<none>")))
+         (old     (or (hotdesk--frame--get-label frame) "<none>"))
+         (prompt  (hotdesk--mode--format-prefix
+                   "enter label for this frame [%s] (no spaces): " old))
+         (filter  (lambda (str) (not (string-match-p " " str))))
+         (minibuffer-allow-text-properties t)
+         (new     (completing-read prompt options nil nil nil nil nil filter)))
+    (cond
+
+     ((string-empty-p new)
+      (message "Labelling skipped."))
+
+     ((and new (string= new "<none>"))
+      (hotdesk--frame--del-label frame)
+      (message "Label removed from the current frame.")
+      (hotdesk-mode-refresh))
+
+     ((and new (not (string-match-p " " new)))
+      (unless (equal old new)
+        (let* ((label     (intern new))
+               (new-title (format hotdesk-frame-title-format label))
+               (old-name  (when (not (string= old "<none>"))
+                            (hotdesk--listing--get-name old)))
+               (new-name  (hotdesk--listing--get-name label)))
+
+          ;; Update visible buffers with the new label
+          (dolist (win (window-list frame nil))
+            (let ((buf (window-buffer win)))
+              (when (hotdesk--buffer--allow-label-p buf label)
+                (hotdesk--buffer--add-label buf label))))
+
+          ;; Set the new frame label and title
+          (hotdesk--frame--set-label frame label)
+          (set-frame-name new-title)
+
+          (when old-name
+            ;; Replace old buffer associations with new ones
+            (dolist (win (window-list frame))
+              (when (string= (buffer-name (window-buffer win)) old-name)
+                (set-window-buffer win (get-buffer-create new-name))))
+
+            ;; Kill the old buffer if no longer needed
+            (let ((old-buffer (get-buffer old-name)))
+              (when (and old-buffer
+                         (not (memq old (hotdesk--mode--get-all-labels))))
+                (kill-buffer old-buffer))))
+
+          ;; Refresh to reflect new frame and buffer label setup
+          (hotdesk-mode-refresh label)))))))
+
+(defun hotdesk-frame-del-label ()
+  "Remove any label assigned to the current frame."
+  (interactive)
+  (hotdesk--frame--del-label (selected-frame))
+  (message "Label removed from the current frame.")
+  (hotdesk-mode-refresh))
+
+(defun hotdesk-frame-set-title ()
+  "Prompt for a new frame title.
+Default to the format given by `hotdesk-frame-title-format'."
+  (interactive)
+  (let* ((frame         (selected-frame))
+         (label         (or (hotdesk--frame--get-label frame) "none"))
+         (default-title (format hotdesk-frame-title-format label))
+         (new-title  (read-from-minibuffer
+                      (hotdesk--mode--format-prefix "enter new frame title: ")
+                      default-title)))
+    (set-frame-parameter frame 'title new-title)
+    (set-frame-name new-title)))
+
+(defun hotdesk-frame-duplicate ()
+  "Duplicate the current frame's window layout, label, and title.
+The windows in the new frame display the same live buffers.
+Return the new frame."
+  (interactive)
+  (let* ((frame   (selected-frame))
+         (label   (hotdesk--frame--get-label frame))
+         (name    (frame-parameter frame 'name))
+         (graphic (display-graphic-p frame))
+         (windows (window-state-get (frame-root-window frame)))
+         (duplicate
+          (make-frame
+           `((terminal . ,(frame-terminal frame))
+             (width . ,(frame-width frame))
+             (height . ,(frame-height frame))
+             ;; Emacs reserves automatic terminal frame names such as F1.
+             (name . ,(unless (and (not graphic)
+                                   (string-match-p "\\`F[0-9]+\\'" name))
+                        name))
+             (title . ,(frame-parameter frame 'title))
+             (hotdesk-tag . ,label))))
+         (restored nil))
+    (unwind-protect
+        (progn
+          (window-state-put windows (frame-root-window duplicate) 'safe)
+          (setq restored t))
+      (unless restored
+        (delete-frame duplicate)))
+    (unless graphic
+      (select-frame duplicate))
+    (hotdesk-mode-refresh label)
+    duplicate))
+
 (defun hotdesk--frame--get-label (frame)
   "Return the label currently assigned to FRAME, or nil if none."
   (frame-parameter frame 'hotdesk-tag))
@@ -300,12 +476,12 @@ running this hook; allocation and major mode setup are separate."
   (with-selected-frame frame (set-frame-name title))
   (set-frame-parameter frame 'title title)
   (hotdesk--frame--set-label frame label)
-  (hotdesk-refresh))
+  (hotdesk-mode-refresh))
 
 ;;
 ;;  label functions
 ;;
-(defun hotdesk-rename (label new-label)
+(defun hotdesk-label-rename (label new-label)
   "Rename live LABEL to NEW-LABEL on all its buffers and frames.
 Preserve other buffer labels.  A frame name or title is updated only if
 it equals LABEL formatted with `hotdesk-frame-title-format'.
@@ -318,92 +494,44 @@ remain open with their other labels.  A rename to an unused label
 requires all new assignments to be permitted.
 Saved desktop files are unaffected."
   (interactive
-   (let* ((labels (hotdesk--get-all-labels))
+   (let* ((labels (hotdesk--mode--get-all-labels))
           (current (hotdesk--frame--get-label (selected-frame))))
      (unless labels
-       (user-error "%s" (hotdesk--format-prefix "no labels to rename")))
-     (let* ((name (completing-read (hotdesk--format-prefix "label to rename: ")
-                                   labels nil t (and current (symbol-name current))))
+       (user-error "%s" (hotdesk--mode--format-prefix "no labels to rename")))
+     (let* ((name (completing-read
+                   (hotdesk--mode--format-prefix "label to rename: ")
+                   labels nil t (and current (symbol-name current))))
             (label (cl-find name labels :key #'symbol-name :test #'equal)))
        (unless label
-         (user-error "%s" (hotdesk--format-prefix "specify a label to rename")))
+         (user-error
+          "%s" (hotdesk--mode--format-prefix "specify a label to rename")))
        (list label
-             (intern (completing-read (format "rename %s to: " name) labels))))))
+             (intern (completing-read
+                      (format "rename %s to: " name) labels))))))
   (unless (and new-label (symbolp new-label)
                (not (string-empty-p (symbol-name new-label)))
                (not (equal (symbol-name new-label) "<none>"))
                (not (string-match-p "[[:space:]]" (symbol-name new-label))))
-    (user-error "%s" (hotdesk--format-prefix "specify a new label without spaces")))
-  (let* ((labels (hotdesk--get-all-labels))
-         (existing (if (memq new-label labels)
-                       new-label
-                     (cl-find (symbol-name new-label) labels :key #'symbol-name :test #'equal))))
+    (user-error
+     "%s" (hotdesk--mode--format-prefix "specify a new label without spaces")))
+  (let* ((labels (hotdesk--mode--get-all-labels))
+         (existing
+          (if (memq new-label labels)
+              new-label
+            (cl-find (symbol-name new-label) labels
+                     :key #'symbol-name
+                     :test #'equal))))
     (unless (memq label labels)
-      (user-error "%s" (hotdesk--format-prefix "unknown label %S" label)))
+      (user-error "%s" (hotdesk--mode--format-prefix "unknown label %S" label)))
     (unless (eq label existing)
       (when (or (not existing)
                 (yes-or-no-p
-                 (hotdesk--format-prefix
+                 (hotdesk--mode--format-prefix
                   (concat "label %S already exists; merge %S into it?")
                   existing label label existing)))
         (hotdesk--label--rename label (or existing new-label) existing)))))
 
-(defun hotdesk--label--rename (label new-label merge)
-  "Replace LABEL with NEW-LABEL.
-If MERGE is non-nil, remove LABEL even where NEW-LABEL is denied."
-  (let* ((buffers (seq-filter
-                   (lambda (buffer)
-                     (and (hotdesk--buffer--has-label buffer label)
-                          (not (hotdesk--buffer--is-comint-fontification-p buffer))))
-                   (buffer-list)))
-         (frames (seq-filter (lambda (frame) (eq (hotdesk--frame--get-label frame) label))
-                             (frame-list)))
-         (old-title (when frames (format hotdesk-frame-title-format label)))
-         (new-title (when frames (format hotdesk-frame-title-format new-label)))
-         (listing (get-buffer (hotdesk--listing--get-name label)))
-         (listing-name (hotdesk--listing--get-name new-label))
-         (destination (get-buffer listing-name))
-         (blocked (seq-filter
-                   (lambda (buffer)
-                     (and (not (hotdesk--buffer--has-label buffer new-label))
-                          (not (hotdesk--buffer--allow-label-p buffer new-label))))
-                   buffers)))
-    (when (and blocked (not merge))
-      (user-error "%s" (hotdesk--format-prefix "label %S is denied for buffer %S"
-                                               new-label (buffer-name (car blocked)))))
-    (when (and destination
-               (not (with-current-buffer destination (derived-mode-p 'Buffer-menu-mode))))
-      (user-error "%s" (hotdesk--format-prefix "buffer %S already exists" listing-name)))
-    ;; Emacs reserves automatic names such as F1 on text terminals.
-    (when (and new-title
-               (let ((case-fold-search nil)) (string-match-p "\\`F[0-9]+\\'" new-title))
-               (seq-some (lambda (frame)
-                           (and (not (display-graphic-p frame))
-                                (equal (frame-parameter frame 'name) old-title)))
-                         frames))
-      (user-error "%s" (hotdesk--format-prefix "frame name %S is reserved" new-title)))
-    (dolist (buffer buffers)
-      (let ((labels (hotdesk--buffer--get-labels buffer)))
-        (hotdesk--buffer--set-labels
-         buffer (if (or (memq new-label labels) (memq buffer blocked))
-                    (remq label labels)
-                  (cl-substitute new-label label labels :test #'eq)))))
-    (dolist (frame frames)
-      (hotdesk--frame--set-label frame new-label)
-      (when (equal (frame-parameter frame 'name) old-title)
-        (set-frame-parameter frame 'name new-title))
-      (when (equal (frame-parameter frame 'title) old-title)
-        (set-frame-parameter frame 'title new-title)))
-    (hotdesk--listing--rename
-     (when (and listing (with-current-buffer listing (derived-mode-p 'Buffer-menu-mode)))
-       listing)
-     destination new-label)
-    (hotdesk-refresh new-label)
-    (when blocked
-      (message "Merged %S into %S; label %S was denied for: %s"
-               label new-label new-label (mapconcat #'buffer-name blocked ", ")))))
-
-(defun hotdesk-kill (label)
+(defun hotdesk-label-kill (label)
   "Close the buffers and frames for LABEL, prompting for it interactively.
 Prefill the minibuffer with the selected frame's label when it has one.
 Remove LABEL from each buffer assigned it and kill the buffer if it has
@@ -423,18 +551,20 @@ Close frames labelled LABEL using `delete-frame'.  Open an unlabelled
 replacement if closing those frames would leave a non-daemon Emacs
 session without a usable frame."
   (interactive
-   (let ((labels (hotdesk--get-all-labels))
-         (current (when-let ((label (hotdesk--frame--get-label (selected-frame))))
+   (let ((labels (hotdesk--mode--get-all-labels))
+         (current (when-let
+                      ((label (hotdesk--frame--get-label (selected-frame))))
                     (symbol-name label))))
      (unless labels
-       (user-error "%s" (hotdesk--format-prefix "no labels to close")))
+       (user-error "%s" (hotdesk--mode--format-prefix "no labels to close")))
      (let ((name
             (completing-read
-             (hotdesk--format-prefix "kill frames and buffers for label: ")
+             (hotdesk--mode--format-prefix
+              "kill frames and buffers for label: ")
              labels nil t current)))
        (list (unless (string-empty-p name) (intern name))))))
   (unless (and label (symbolp label))
-    (user-error "%s" (hotdesk--format-prefix "specify a label to close")))
+    (user-error "%s" (hotdesk--mode--format-prefix "specify a label to close")))
   (let*
       ((label-buffers
         (seq-filter
@@ -487,7 +617,81 @@ session without a usable frame."
               #'< labelled))
       (when (frame-live-p frame)
         (delete-frame frame (daemonp)))))
-  (hotdesk-refresh label))
+  (hotdesk-mode-refresh label))
+
+(defun hotdesk--label--rename (label new-label merge)
+  "Replace LABEL with NEW-LABEL.
+If MERGE is non-nil, remove LABEL even where NEW-LABEL is denied."
+  (let* ((buffers
+          (seq-filter
+           (lambda (buffer)
+             (and
+              (hotdesk--buffer--has-label buffer label)
+              (not (hotdesk--buffer--is-comint-fontification-p buffer))))
+           (buffer-list)))
+         (frames
+          (seq-filter
+           (lambda (frame)
+             (eq (hotdesk--frame--get-label frame) label))
+           (frame-list)))
+         (old-title (when frames (format hotdesk-frame-title-format label)))
+         (new-title (when frames (format hotdesk-frame-title-format new-label)))
+         (listing (get-buffer (hotdesk--listing--get-name label)))
+         (listing-name (hotdesk--listing--get-name new-label))
+         (destination (get-buffer listing-name))
+         (blocked
+          (seq-filter
+           (lambda (buffer)
+             (and (not (hotdesk--buffer--has-label buffer new-label))
+                  (not (hotdesk--buffer--allow-label-p buffer new-label))))
+           buffers)))
+    (when (and blocked (not merge))
+      (user-error
+       "%s" (hotdesk--mode--format-prefix
+             "label %S is denied for buffer %S"
+             new-label (buffer-name (car blocked)))))
+    (when (and destination
+               (not (with-current-buffer destination
+                      (derived-mode-p 'Buffer-menu-mode))))
+      (user-error
+       "%s"
+       (hotdesk--mode--format-prefix "buffer %S already exists" listing-name)))
+    ;; Emacs reserves automatic names such as F1 on text terminals.
+    (when (and new-title
+               (let ((case-fold-search nil))
+                 (string-match-p "\\`F[0-9]+\\'" new-title))
+               (seq-some
+                (lambda (frame)
+                  (and (not (display-graphic-p frame))
+                       (equal (frame-parameter frame 'name) old-title)))
+                frames))
+      (user-error "%s"
+                  (hotdesk--mode--format-prefix
+                   "frame name %S is reserved" new-title)))
+    (dolist (buffer buffers)
+      (let ((labels (hotdesk--buffer--get-labels buffer)))
+        (hotdesk--buffer--set-labels
+         buffer (if (or (memq new-label labels) (memq buffer blocked))
+                    (remq label labels)
+                  (cl-substitute new-label label labels :test #'eq)))))
+    (dolist (frame frames)
+      (hotdesk--frame--set-label frame new-label)
+      (when (equal (frame-parameter frame 'name) old-title)
+        (set-frame-parameter frame 'name new-title))
+      (when (equal (frame-parameter frame 'title) old-title)
+        (set-frame-parameter frame 'title new-title)))
+    (hotdesk--listing--rename
+     (when (and listing
+                (with-current-buffer listing
+                  (derived-mode-p 'Buffer-menu-mode)))
+       listing)
+     destination new-label)
+    (hotdesk-mode-refresh new-label)
+    (when blocked
+      (message
+       "Merged %S into %S; label %S was denied for: %s"
+       label new-label new-label (mapconcat #'buffer-name blocked ", ")))))
+
 
 (defun hotdesk--label--get-buffers (label)
   "Return user buffers for LABEL and any `hotdesk-buffer-whitelist' buffers.
@@ -505,6 +709,65 @@ If LABEL is nil, return the standard buffer list."
 ;;
 ;;  buffer functions
 ;;
+(defun hotdesk-buffer-get-labels (&optional buffer)
+  "Show the labels for BUFFER (defaults to `current-buffer')."
+  (interactive)
+  (let* ((buffer (or buffer (current-buffer)))
+         (labels (hotdesk--buffer--get-labels buffer)))
+    (message "%S" labels)))
+
+(defun hotdesk-buffer-add-label ()
+  "Append the frame label to the current buffer."
+  (interactive)
+  (let* ((frame (selected-frame))
+         (label (hotdesk--frame--get-label frame)))
+    (when label
+      (progn
+        (hotdesk--buffer--add-label (current-buffer) label)
+        (hotdesk-mode-refresh label)
+        (message "added label '%s' to %s" label (buffer-name))))))
+
+;;
+;;   this should utilise the hotdesk buffer list, not the global one
+;;
+(defun hotdesk-buffer-del-label ()
+  "Remove the frame label from the current buffer."
+  (interactive)
+  (let* ((frame (selected-frame))
+         (label (hotdesk--frame--get-label frame)))
+    (when label
+      (let* ((buffer (current-buffer))
+             (name   (buffer-name buffer)))
+        (bury-buffer buffer)
+        (switch-to-buffer (hotdesk--buffer--other buffer frame))
+        (hotdesk--buffer--del-label buffer label)
+        (hotdesk-mode-refresh label)
+        (message "removed label '%s' from %s" label name)))))
+
+(defun hotdesk-buffer-switch ()
+  "Switch to a user specified buffer (similar to Emacs `switch-to-buffer').
+The buffers offerred for selection are restricted to those labelled for
+`selected-frame'."
+  (interactive)
+  (let* ((frame    (selected-frame))
+         (label    (hotdesk--frame--get-label frame))
+         (current  (current-buffer))
+         (buffers  (seq-remove (lambda (b) (eq b current))
+                               (hotdesk--label--get-buffers label)))
+         (names    (mapcar #'buffer-name buffers))
+         (default  (buffer-name (hotdesk--buffer--other current frame)))
+         (default? (and (member default names) default))
+         (prompt   (if default?
+                       (hotdesk--mode--format-prefix
+                        "switch to buffer (default %s): " default)
+                     (hotdesk--mode--format-prefix "switch to buffer: ")))
+         (buf-name (completing-read prompt names
+                                    nil  ; predicate
+                                    nil  ; require-match
+                                    nil nil default)))
+    (when buf-name
+      (switch-to-buffer buf-name))))
+
 (defun hotdesk--buffer--deny-label-buffer-list-p (buffer _label)
   "Return t if BUFFER is a Buffer List buffer."
   (and (string-match-p "\\*Buffer List:" (buffer-name buffer)) t))
@@ -577,7 +840,7 @@ Check after attempting to close the scheduled indirect buffers."
   (with-current-buffer buffer
     (save-buffer))
   (when (and (buffer-live-p buffer) (buffer-modified-p buffer))
-    (user-error "%s" (hotdesk--format-prefix "Buffer %S is still modified"
+    (user-error "%s" (hotdesk--mode--format-prefix "Buffer %S is still modified"
                                              (buffer-name buffer)))))
 
 (defun hotdesk--buffer--save-before-kill (buffers)
@@ -602,8 +865,9 @@ save prompts.  Signal `quit' if the save questions are exited early."
          (when (and (buffer-live-p buffer) (buffer-modified-p buffer))
            (setf (alist-get buffer ticks) (buffer-chars-modified-tick buffer))
            (if-let ((file (buffer-file-name buffer)))
-               (hotdesk--format-prefix "Save file %s? " file)
-             (hotdesk--format-prefix "Save buffer %s? " (buffer-name buffer)))))
+               (hotdesk--mode--format-prefix "Save file %s? " file)
+             (hotdesk--mode--format-prefix "Save buffer %s? "
+                                           (buffer-name buffer)))))
        #'hotdesk--buffer--save-for-kill
        ;; Emacs stops requesting buffers if the user exits the questions early.
        (lambda ()
@@ -655,7 +919,7 @@ Predicates are defined in `hotdesk-buffer-deny-label-predicates'."
         (condition-case err
             (when (funcall pred buffer label)
               (throw 'blocked nil))
-          (error (message "%s" (hotdesk--format-prefix
+          (error (message "%s" (hotdesk--mode--format-prefix
                                 "Label predicate failed: %s"
                                 (error-message-string err)))))))
     t))
@@ -677,6 +941,17 @@ Returns nil for unmatched (and unlabelled) buffers."
 ;;
 ;;  listing functions (as in the list of buffers for a frame)
 ;;
+(defun hotdesk-listing-show ()
+  "Display or refresh the current frame-specific buffer list."
+  (interactive)
+  (let ((frame (selected-frame)))
+    (if (frame-live-p frame)
+        (let ((buffer (hotdesk--listing--get-buffer-create
+                       (hotdesk--frame--get-label frame))))
+          (display-buffer buffer '(display-buffer-pop-up-window)))
+      (message "%s" (hotdesk--mode--format-prefix
+                     "The frame is invalid or has been deleted.")))))
+
 (defun hotdesk--listing--get-name (label)
   "Generate the shared buffer list name for LABEL."
   (format "*Buffer List: %s*" label))
@@ -726,7 +1001,8 @@ it was modified or has dependent indirect buffers."
           (when (and (not (buffer-modified-p source))
                      (hotdesk--buffer--is-safe-to-close-p source))
             (kill-buffer source)))
-      (with-current-buffer source (rename-buffer (hotdesk--listing--get-name label)))))
+      (with-current-buffer source
+        (rename-buffer (hotdesk--listing--get-name label)))))
   (when (or source destination)
     (hotdesk--listing--get-buffer-create label)))
 
@@ -742,7 +1018,7 @@ it was modified or has dependent indirect buffers."
 (defun hotdesk--listing--refresh (&optional label)
   "Refresh the visible listing windows (buffer lists) for LABEL frames.
 If LABEL is nil, refresh listings on all frames."
-  (let ((labels (if (null label) (hotdesk--get-all-labels) (list label))))
+  (let ((labels (if (null label) (hotdesk--mode--get-all-labels) (list label))))
     (dolist (frame (frame-list))
       (let ((label (hotdesk--frame--get-label frame)))
         (when (or (null labels) (memq label labels))
@@ -763,8 +1039,10 @@ If LABEL is nil, refresh listings on all frames."
 (defun hotdesk--desktop--enable ()
   "When desktop features available, persist labels and manage hook advice."
   (when (fboundp 'desktop-read)
-    (advice-add 'desktop-read          :around #'hotdesk--desktop--disable-labelling)
-    (advice-add 'desktop-create-buffer :around #'hotdesk--desktop--disable-labelling))
+    (advice-add 'desktop-read
+                :around #'hotdesk--desktop--disable-labelling)
+    (advice-add 'desktop-create-buffer
+                :around #'hotdesk--desktop--disable-labelling))
   (when (boundp 'desktop-locals-to-save)
     (unless (memq 'hotdesk-tag desktop-locals-to-save)
       (add-to-list 'desktop-locals-to-save 'hotdesk-tag))))
@@ -772,8 +1050,10 @@ If LABEL is nil, refresh listings on all frames."
 (defun hotdesk--desktop--disable ()
   "When desktop features available, undo label persist and advice."
   (when (fboundp 'desktop-read)
-    (advice-remove 'desktop-read          #'hotdesk--desktop--disable-labelling)
-    (advice-remove 'desktop-create-buffer #'hotdesk--desktop--disable-labelling))
+    (advice-remove 'desktop-read
+                   #'hotdesk--desktop--disable-labelling)
+    (advice-remove 'desktop-create-buffer
+                   #'hotdesk--desktop--disable-labelling))
   (when (boundp 'desktop-locals-to-save)
     (setq desktop-locals-to-save
           (remove 'hotdesk-tag desktop-locals-to-save))))
@@ -797,7 +1077,7 @@ If LABEL is nil, refresh listings on all frames."
   "Return the native desktop file name for LABEL."
   (let ((name (symbol-name label)))
     (unless (hotdesk--persistence--is-valid-file-name-p name)
-      (user-error "%s" (hotdesk--format-prefix
+      (user-error "%s" (hotdesk--mode--format-prefix
                         "Invalid desktop label %S; see `hotdesk-export'" name)))
     (expand-file-name (concat name ".desktop") hotdesk-desktop-directory)))
 
@@ -834,16 +1114,6 @@ If LABEL is nil, refresh listings on all frames."
 ;;
 ;;  export functions
 ;;
-(defun hotdesk--export--verify-file-writable (file label)
-  "Check that FILE is available for saving LABEL."
-  (when (or (file-exists-p (concat file ".lock"))
-            (and desktop-dirname (equal file (desktop-full-file-name))
-                 (desktop-owner)))
-    (user-error "%s" (hotdesk--format-prefix "desktop for %s is locked" label)))
-  (when (and (file-exists-p file) (not (file-regular-p file)))
-    (user-error "%s" (hotdesk--format-prefix
-                      "desktop path is not a regular file: %s" file))))
-
 (defun hotdesk-export (&optional label)
   "Save LABEL's buffers and frames, defaulting to the selected frame's label.
 Interactively, prefill the minibuffer with that frame's label if it has one.
@@ -853,18 +1123,19 @@ on each frame and buffer so `desktop-read' can restore it.
 Use ASCII lowercase letters, digits, hyphens or underscores.  The
 name \"nil\" and Windows device names on Windows are reserved."
   (interactive
-   (let ((labels (hotdesk--get-all-labels))
+   (let ((labels (hotdesk--mode--get-all-labels))
          (current (when-let
                       ((label (hotdesk--frame--get-label (selected-frame))))
                     (symbol-name label))))
      (unless labels
-       (user-error "%s" (hotdesk--format-prefix "No labels to save")))
+       (user-error "%s" (hotdesk--mode--format-prefix "No labels to save")))
      (list (intern (completing-read
-                     (hotdesk--format-prefix
+                     (hotdesk--mode--format-prefix
                       "save label to desktop file (<TAB> for options): ")
                      labels nil t current)))))
   (setq label (or label (hotdesk--frame--get-label (selected-frame))))
-  (unless label (user-error "%s" (hotdesk--format-prefix "No label to save")))
+  (unless label
+    (user-error "%s" (hotdesk--mode--format-prefix "No label to save")))
   (let* ((file (hotdesk--persistence--get-filename label))
          (directory (file-name-directory file))
          (frames (seq-filter
@@ -874,9 +1145,9 @@ name \"nil\" and Windows device names on Windows are reserved."
          (tagged (seq-filter
                   (lambda (buffer)
                     (hotdesk--buffer--has-label buffer label))
-                  (hotdesk--get-all-user-buffers))))
+                  (hotdesk--mode--get-all-user-buffers))))
     (unless (or (and desktop-restore-frames frames) tagged)
-      (user-error "%s" (hotdesk--format-prefix
+      (user-error "%s" (hotdesk--mode--format-prefix
                         "No frames or saveable buffers for label %s" label)))
     (make-directory directory t)
     (hotdesk--export--verify-file-writable file label)
@@ -930,16 +1201,76 @@ name \"nil\" and Windows device names on Windows are reserved."
               (desktop-save directory t))
             (unless (or saved-frames saved-buffers)
               (user-error
-               "%s" (hotdesk--format-prefix
+               "%s" (hotdesk--mode--format-prefix
                      "No frames or saveable buffers for label %s" label)))
             (hotdesk--export--verify-file-writable file label)
             (rename-file temp file t))
         (when (file-exists-p temp) (delete-file temp))))
     (message "Saved desktop for %s" label)))
 
+(defun hotdesk--export--verify-file-writable (file label)
+  "Check that FILE is available for saving LABEL."
+  (when (or (file-exists-p (concat file ".lock"))
+            (and desktop-dirname (equal file (desktop-full-file-name))
+                 (desktop-owner)))
+    (user-error
+     "%s" (hotdesk--mode--format-prefix "desktop for %s is locked" label)))
+  (when (and (file-exists-p file) (not (file-regular-p file)))
+    (user-error
+     "%s" (hotdesk--mode--format-prefix
+           "desktop path is not a regular file: %s" file))))
+
 ;;
 ;;  import functions
 ;;
+(defun hotdesk-import (label &optional as)
+  "Load the desktop saved for LABEL into the current Emacs session.
+Interactively, prefill the minibuffer with the selected frame's label.
+Use AS, if non-nil, as the label for imported buffers and frames.
+Reuse eligible frames with the destination label or create new ones.
+Ignore labels stored in the file and preserve existing buffer labels."
+  (interactive
+   (let ((labels (hotdesk--persistence--get-folder-labels))
+         (current (when-let
+                      ((label (hotdesk--frame--get-label (selected-frame))))
+                    (symbol-name label))))
+     (unless labels
+       (user-error "%s" (hotdesk--mode--format-prefix "No saved desktops")))
+     (list
+      (intern (completing-read
+                (hotdesk--mode--format-prefix "restore desktop label: ")
+                labels nil t current)))))
+  (unless (symbolp as)
+    (user-error
+     "%s" (hotdesk--mode--format-prefix "Destination label must be a symbol")))
+  (let* ((import-label            (or as label))
+         (file                    (hotdesk--persistence--get-filename label))
+         (desktop-dirname         (file-name-directory file))
+         (desktop-file-modtime    (when (file-regular-p file)
+                                    (file-attribute-modification-time
+                                     (file-attributes file))))
+         (desktop-io-file-version nil)
+         (desktop-delay-hook      nil)
+         (names                   (make-hash-table :test #'equal))
+         (listing                 (hotdesk--listing--get-name import-label)))
+    (unless desktop-file-modtime
+      (user-error "%s" (hotdesk--mode--format-prefix
+                        "No saved desktop for %s" label)))
+    (pcase-let
+        ((`(,frameset ,buffers) (hotdesk--import--read file label names)))
+      (dolist (name hotdesk-buffer-whitelist)
+        (when (get-buffer name) (puthash name name names)))
+      (let ((missing (hotdesk--import--restore-buffers
+                      buffers import-label names))
+            (desktop-saved-frameset frameset))
+        (when (desktop-restoring-frameset-p)
+          (hotdesk--import--restore-frames frameset import-label names listing))
+        (hotdesk-mode-refresh import-label)
+        (if missing
+            (message "Restored desktop for %s; skipped: %s"
+                     import-label (mapconcat #'identity missing ", "))
+          (message "Restored desktop for %s" import-label))))))
+
 (defun hotdesk--import--decode-form (form names)
   "Decode a desktop value FORM without evaluating lisp code.
 Resolve marker targets through the buffer name table NAMES after reopening."
@@ -953,7 +1284,7 @@ Resolve marker targets through the buffer name table NAMES after reopening."
     (`(symbol-function ',(and name (pred symbolp)))
      (let ((function (symbol-function name)))
        (unless (or (null function) (subrp function))
-         (user-error "%s" (hotdesk--format-prefix
+         (user-error "%s" (hotdesk--mode--format-prefix
                            "Unsupported desktop function: %s" name)))
        function))
     (`(let ((mk (make-marker)))
@@ -969,7 +1300,7 @@ Resolve marker targets through the buffer name table NAMES after reopening."
                        (set-marker marker position live)))))
        marker))
     (_ (user-error "%s"
-                   (hotdesk--format-prefix
+                   (hotdesk--mode--format-prefix
                     "Unsupported desktop value: %S"
                     (if (consp form) (car form) form))))))
 
@@ -995,14 +1326,14 @@ Use NAMES to look up buffers referenced by saved markers."
                    buffers)))))
       (unless (and (or (null frameset) (frameset-valid-p frameset))
                    (or frameset buffers))
-        (user-error "%s" (hotdesk--format-prefix
+        (user-error "%s" (hotdesk--mode--format-prefix
                           "Invalid desktop for %s" label)))
       (dolist (record buffers)
         (let ((point (nth 5 record)))
           ;; `desktop-create-buffer' also accepts executable point forms.
           (unless (and (stringp (nth 2 record))
                        (or (null point) (integerp point)))
-            (user-error "%s" (hotdesk--format-prefix
+            (user-error "%s" (hotdesk--mode--format-prefix
                               "Invalid saved buffer in desktop for %s" label))))
         ;; Apply membership through hotdesk's normal label rules on restore.
         (setf (nth 9 record)
@@ -1059,7 +1390,7 @@ Return the names of buffers that could not be restored."
                              (cdr record) (car record) label)
                           (error
                            (message "%s"
-                                    (hotdesk--format-prefix
+                                    (hotdesk--mode--format-prefix
                                      "%s: %s" name (error-message-string err)))
                            nil))))
                   (if restored
@@ -1161,59 +1492,71 @@ Preserve relationships between states within the saved desktop for LABEL."
     (when (and restored (get-buffer listing))
       (hotdesk--listing--get-buffer-create label))))
 
-(defun hotdesk-import (label &optional as)
-  "Load the desktop saved for LABEL into the current Emacs session.
-Interactively, prefill the minibuffer with the selected frame's label.
-Use AS, if non-nil, as the label for imported buffers and frames.
-Reuse eligible frames with the destination label or create new ones.
-Ignore labels stored in the file and preserve existing buffer labels."
-  (interactive
-   (let ((labels (hotdesk--persistence--get-folder-labels))
-         (current (when-let
-                      ((label (hotdesk--frame--get-label (selected-frame))))
-                    (symbol-name label))))
-     (unless labels
-       (user-error "%s" (hotdesk--format-prefix "No saved desktops")))
-     (list
-      (intern (completing-read
-                (hotdesk--format-prefix "restore desktop label: ")
-                labels nil t current)))))
-  (unless (symbolp as)
-    (user-error
-     "%s" (hotdesk--format-prefix "Destination label must be a symbol")))
-  (let* ((import-label            (or as label))
-         (file                    (hotdesk--persistence--get-filename label))
-         (desktop-dirname         (file-name-directory file))
-         (desktop-file-modtime    (when (file-regular-p file)
-                                    (file-attribute-modification-time
-                                     (file-attributes file))))
-         (desktop-io-file-version nil)
-         (desktop-delay-hook      nil)
-         (names                   (make-hash-table :test #'equal))
-         (listing                 (hotdesk--listing--get-name import-label)))
-    (unless desktop-file-modtime
-      (user-error "%s" (hotdesk--format-prefix
-                        "No saved desktop for %s" label)))
-    (pcase-let
-        ((`(,frameset ,buffers) (hotdesk--import--read file label names)))
-      (dolist (name hotdesk-buffer-whitelist)
-        (when (get-buffer name) (puthash name name names)))
-      (let ((missing (hotdesk--import--restore-buffers
-                      buffers import-label names))
-            (desktop-saved-frameset frameset))
-        (when (desktop-restoring-frameset-p)
-          (hotdesk--import--restore-frames frameset import-label names listing))
-        (hotdesk-refresh import-label)
-        (if missing
-            (message "Restored desktop for %s; skipped: %s"
-                     import-label (mapconcat #'identity missing ", "))
-          (message "Restored desktop for %s" import-label))))))
-
 ;;
 ;;  grid editor
 ;;
 (defvar hotdesk--grid-editor-show-mode-column nil
   "Indicates whether the grid editor should show the major mode column.")
+
+(defun hotdesk-grid-editor-start ()
+  "Display a global interactive buffer-to-frame-label assignment grid."
+  (interactive)
+  (let ((buffer (get-buffer-create hotdesk--grid-editor-name)))
+    (with-current-buffer buffer
+      (hotdesk-grid-editor-mode))
+    (pop-to-buffer buffer)))
+
+(defun hotdesk-grid-editor-toggle-mode-column ()
+  "Toggle the visibility of the major mode column in the grid editor."
+  (interactive)
+  (setq hotdesk--grid-editor-show-mode-column
+        (not hotdesk--grid-editor-show-mode-column))
+  (hotdesk-mode-refresh))
+
+(defun hotdesk-grid-editor-visit-buffer ()
+  "Open the buffer at point in another window."
+  (interactive)
+  (when-let ((buffer (tabulated-list-get-id)))
+    (when (buffer-live-p buffer)
+      (switch-to-buffer-other-window buffer))))
+
+(defun hotdesk-grid-editor-toggle-label ()
+  "Toggle assignment between the buffer and label identified by point."
+  (interactive)
+  (let* ((grid   (selected-window))
+         (buffer (tabulated-list-get-id))
+         (label  (or (get-text-property (point) 'hotdesk-label)
+                     (get-text-property (1- (point)) 'hotdesk-label))))
+    (when (and buffer label)
+      (when (hotdesk--buffer--allow-label-p buffer label)
+        (if (hotdesk--buffer--has-label buffer label)
+            (hotdesk--buffer--del-label buffer label)
+          (hotdesk--buffer--add-label buffer label))
+        (hotdesk-mode-refresh label)
+        (select-window grid)))))
+
+(defun hotdesk-grid-editor-quit ()
+  "Quit the hotdesk grid editor by killing its buffer."
+  (interactive)
+  (let ((buffer (get-buffer hotdesk--grid-editor-name)))
+    (when (and buffer
+               (with-current-buffer buffer
+                 (eq major-mode 'hotdesk-grid-editor-mode)))
+      (kill-buffer buffer))))
+
+(defun hotdesk--grid-editor--schedule-refresh ()
+  "Queue a buffer list check for the visible grid editor."
+  (when (and (not hotdesk--grid-editor--refresh-timer)
+             (get-buffer-window hotdesk--grid-editor-name 'visible))
+    (setq hotdesk--grid-editor--refresh-timer
+          (run-at-time
+           0 nil
+           #'hotdesk--grid-editor--refresh-if-buffer-list-changed))))
+
+(defun hotdesk--grid-editor--mode-on-start ()
+  "Update minor mode line for hotdesk in grid editor."
+  (setq-local minor-mode-alist
+              (assq-delete-all 'hotdesk-mode minor-mode-alist)))
 
 (defun hotdesk--grid-editor--calculate-label-counts ()
   "Calculate the number of frames using each label."
@@ -1223,7 +1566,7 @@ Ignore labels stored in the file and preserve existing buffer labels."
                            (lambda (frame)
                              (eq (hotdesk--frame--get-label frame) label))
                            (frame-list)))))
-          (hotdesk--get-all-labels)))
+          (hotdesk--mode--get-all-labels)))
 
 (defun hotdesk--grid-editor--heading (label count)
   "Format a column heading with LABEL and its COUNT."
@@ -1274,7 +1617,7 @@ Optionally include a column for major modes if enabled."
                if (and (>= col start) (< col end))
                return (- idx col-offset)))))
 
-(defun hotdesk--label-checkbox-string (buffer label)
+(defun hotdesk--grid-editor--label-icon-string (buffer label)
   "Return the grid cell rendering for LABEL on BUFFER."
   (cond
    ((not (hotdesk--buffer--allow-label-p buffer label))    "   ")
@@ -1293,27 +1636,12 @@ identifying `hotdesk-label'."
          (label-columns
           (mapcar
            (lambda (l)
-             (propertize (hotdesk--label-checkbox-string buffer l)
+             (propertize (hotdesk--grid-editor--label-icon-string buffer l)
                          'hotdesk-label l))
            labels)))
     (list buffer (apply #'vector
                         (cons buffer-name
                               (append mode-column label-columns))))))
-
-(defun hotdesk-grid-editor-toggle-mode-column ()
-  "Toggle the visibility of the major mode column in the grid editor."
-  (interactive)
-  (setq hotdesk--grid-editor-show-mode-column
-        (not hotdesk--grid-editor-show-mode-column))
-  (hotdesk-refresh))
-
-(defun hotdesk--grid-editor--schedule-refresh ()
-  "Queue a buffer list check for the visible grid editor."
-  (when (and (not hotdesk--grid-editor--refresh-timer)
-             (get-buffer-window hotdesk--grid-editor-name 'visible))
-    (setq hotdesk--grid-editor--refresh-timer
-          (run-at-time 0 nil
-                       #'hotdesk--grid-editor--refresh-if-buffer-list-changed))))
 
 (defun hotdesk--grid-editor--refresh-if-buffer-list-changed ()
   "Refresh the visible grid if its buffer identities or names have changed."
@@ -1321,7 +1649,7 @@ identifying `hotdesk-label'."
   (when-let ((window (get-buffer-window hotdesk--grid-editor-name 'visible)))
     (with-current-buffer (window-buffer window)
       (when (eq major-mode 'hotdesk-grid-editor-mode)
-        (let ((buffers (hotdesk--get-all-user-buffers))
+        (let ((buffers (hotdesk--mode--get-all-user-buffers))
               (rendered-names (make-hash-table :test #'eq)))
           (dolist (entry tabulated-list-entries)
             (puthash (car entry) (aref (cadr entry) 0) rendered-names))
@@ -1336,8 +1664,8 @@ identifying `hotdesk-label'."
   "Refresh the contents of the current grid editor buffer."
   (let ((inhibit-read-only t))
     (hotdesk--grid-editor--setup-columns)
-    (let* ((buffers (hotdesk--get-all-user-buffers))
-           (labels  (hotdesk--get-all-labels)))
+    (let* ((buffers (hotdesk--mode--get-all-user-buffers))
+           (labels  (hotdesk--mode--get-all-labels)))
       (setq tabulated-list-entries
             (mapcar (lambda (buffer)
                       (hotdesk--grid-editor--render-row buffer labels))
@@ -1356,42 +1684,46 @@ The editor is contolled with:
   :interactive nil
   (hotdesk--grid-editor--refresh))
 
-(defun hotdesk-grid-editor-visit-buffer ()
-  "Open the buffer at point in another window."
-  (interactive)
-  (when-let ((buffer (tabulated-list-get-id)))
-    (when (buffer-live-p buffer)
-      (switch-to-buffer-other-window buffer))))
-
-(defun hotdesk-grid-editor-toggle-label ()
-  "Toggle assignment between the buffer and label identified by point."
-  (interactive)
-  (let* ((grid   (selected-window))
-         (buffer (tabulated-list-get-id))
-         (label  (or (get-text-property (point) 'hotdesk-label)
-                     (get-text-property (1- (point)) 'hotdesk-label))))
-    (when (and buffer label)
-      (when (hotdesk--buffer--allow-label-p buffer label)
-        (if (hotdesk--buffer--has-label buffer label)
-            (hotdesk--buffer--del-label buffer label)
-          (hotdesk--buffer--add-label buffer label))
-        (hotdesk-refresh label)
-        (select-window grid)))))
-
-(defun hotdesk-grid-editor-quit ()
-  "Quit the hotdesk grid editor by killing its buffer."
-  (interactive)
-  (let ((buffer (get-buffer hotdesk--grid-editor-name)))
-    (when (and buffer
-               (with-current-buffer buffer
-                 (eq major-mode 'hotdesk-grid-editor-mode)))
-      (kill-buffer buffer))))
-
 ;;
 ;;  list editor
 ;;
 (defvar hotdesk--list-editor--source-buffer nil
   "Buffer that is being edited in the current hotdesk list editor session.")
+
+(defun hotdesk-list-editor-start ()
+  "Interactively toggle label assignment for the current buffer."
+  (interactive)
+  (let* ((source (current-buffer))
+         (editor (get-buffer-create hotdesk--list-editor-name)))
+    (with-current-buffer editor
+      (hotdesk-list-editor-mode)
+      (setq-local hotdesk--list-editor--source-buffer source)
+      (hotdesk-mode-refresh))
+    (pop-to-buffer editor)))
+
+(defun hotdesk-list-editor-toggle-label ()
+  "Toggle frame-label assignment for the label at point, if allowed."
+  (interactive)
+  (let* ((label (tabulated-list-get-id))
+         (buffer hotdesk--list-editor--source-buffer))
+    (when (and label buffer (buffer-live-p buffer)
+               (hotdesk--buffer--allow-label-p buffer label))
+      (if (hotdesk--buffer--has-label buffer label)
+          (hotdesk--buffer--del-label buffer label)
+        (hotdesk--buffer--add-label buffer label))
+      (hotdesk-mode-refresh))))
+
+(defun hotdesk-list-editor-quit ()
+  "Quit the hotdesk list editor by killing its buffer."
+  (interactive)
+  (let ((buffer hotdesk--list-editor-name))
+    (when (get-buffer buffer)
+      (kill-buffer buffer))))
+
+(defun hotdesk--list-editor--mode-on-start ()
+  "Update minor mode line for hotdesk in list editor."
+  (setq-local minor-mode-alist
+              (assq-delete-all 'hotdesk-mode minor-mode-alist)))
 
 (defun hotdesk--list-editor--render-row (source label)
   "Render a row for the list editor, indicating LABEL status for SOURCE buffer."
@@ -1416,7 +1748,7 @@ The editor is contolled with:
                      (format (vector
                               (list bufname col-width t)
                               (list "Label" 25 t)))
-                     (flabels (hotdesk--get-all-labels)))
+                     (flabels (hotdesk--mode--get-all-labels)))
                 (if (null flabels)
                     (let ((inhibit-read-only t))
                       (erase-buffer)
@@ -1447,271 +1779,6 @@ The editor is contolled with:
 \\{hotdesk-list-editor-mode-map}"
   :interactive nil
   (tabulated-list-init-header))
-
-(defun hotdesk-list-editor-toggle-label ()
-  "Toggle frame-label assignment for the label at point, if allowed."
-  (interactive)
-  (let* ((label (tabulated-list-get-id))
-         (buffer hotdesk--list-editor--source-buffer))
-    (when (and label buffer (buffer-live-p buffer)
-               (hotdesk--buffer--allow-label-p buffer label))
-      (if (hotdesk--buffer--has-label buffer label)
-          (hotdesk--buffer--del-label buffer label)
-        (hotdesk--buffer--add-label buffer label))
-      (hotdesk-refresh))))
-
-(defun hotdesk-list-editor-quit ()
-  "Quit the hotdesk list editor by killing its buffer."
-  (interactive)
-  (let ((buffer hotdesk--list-editor-name))
-    (when (get-buffer buffer)
-      (kill-buffer buffer))))
-
-;;
-;;  hotdesk
-;;
-(defun hotdesk--format-prefix (format-string &rest args)
-  "Format FORMAT-STRING with ARGS and prefix it with \"[hotdesk] \"."
-  (apply #'format-message (concat "[hotdesk] " format-string) args))
-
-(defun hotdesk--get-all-user-buffers ()
-  "Return the global `buffer-list' filtered for user buffers."
-  (seq-filter #'hotdesk--buffer--filter-is-user-buffer-p (buffer-list)))
-
-(defun hotdesk--get-all-labels ()
-  "Return a sorted list of unique labels from both frames and buffers."
-  (let ((frame-labels
-         (delete-dups
-          (delq nil (mapcar #'hotdesk--frame--get-label (frame-list)))))
-        (buffer-labels
-         (delete-dups
-          (mapcan (lambda (buffer)
-                    (unless (hotdesk--buffer--is-comint-fontification-p buffer)
-                      (copy-sequence (hotdesk--buffer--get-labels buffer))))
-                  (buffer-list)))))
-    (sort (delete-dups (append frame-labels buffer-labels)) #'string-lessp)))
-
-(defun hotdesk-get-frame-label ()
-  "Identify and display the current frame's label."
-  (interactive)
-  (message "%S" (hotdesk--frame--get-label (selected-frame))))
-
-(defun hotdesk-set-frame-label ()
-  "Set the current frame label, or remove label if user selection is '<none>'.
-Input cannot contain spaces.
-
-Assign the new label to the visible windows of the frame, set the frame title
-using the new label, and replace any existing \"*Buffer List: <oldlabel>*\"
-window with a fresh one \"*Buffer List: <newlabel>*\".
-
-This does not assign the new label to *all* existing buffers of the current
-frame (ie. not a rename), which increases flexibility when reorganising labels."
-  (interactive)
-  (let* ((frame   (selected-frame))
-         (options (append (hotdesk--get-all-labels) '("<none>")))
-         (old     (or (hotdesk--frame--get-label frame) "<none>"))
-         (prompt  (hotdesk--format-prefix
-                   "enter label for this frame [%s] (no spaces): " old))
-         (filter  (lambda (str) (not (string-match-p " " str))))
-         (minibuffer-allow-text-properties t)
-         (new     (completing-read prompt options nil nil nil nil nil filter)))
-    (cond
-
-     ((string-empty-p new)
-      (message "Labelling skipped."))
-      
-     ((and new (string= new "<none>"))
-      (hotdesk--frame--del-label frame)
-      (message "Label removed from the current frame.")
-      (hotdesk-refresh))
-
-     ((and new (not (string-match-p " " new)))
-      (unless (equal old new)
-        (let* ((label     (intern new))
-               (new-title (format hotdesk-frame-title-format label))
-               (old-name  (when (not (string= old "<none>"))
-                            (hotdesk--listing--get-name old)))
-               (new-name  (hotdesk--listing--get-name label)))
-
-          ;; Update visible buffers with the new label
-          (dolist (win (window-list frame nil))
-            (let ((buf (window-buffer win)))
-              (when (hotdesk--buffer--allow-label-p buf label)
-                (hotdesk--buffer--add-label buf label))))
-
-          ;; Set the new frame label and title
-          (hotdesk--frame--set-label frame label)
-          (set-frame-name new-title)
-
-          (when old-name
-            ;; Replace old buffer associations with new ones
-            (dolist (win (window-list frame))
-              (when (string= (buffer-name (window-buffer win)) old-name)
-                (set-window-buffer win (get-buffer-create new-name))))
-
-            ;; Kill the old buffer if no longer needed
-            (let ((old-buffer (get-buffer old-name)))
-              (when (and old-buffer (not (memq old (hotdesk--get-all-labels))))
-                (kill-buffer old-buffer))))
-
-          ;; Refresh to reflect new frame and buffer label setup
-          (hotdesk-refresh label)))))))
-
-(defun hotdesk-del-frame-label ()
-  "Remove any label assigned to the current frame."
-  (interactive)
-  (hotdesk--frame--del-label (selected-frame))
-  (message "Label removed from the current frame.")
-  (hotdesk-refresh))
-
-(defun hotdesk-set-frame-title ()
-  "Prompt for a new frame title.
-Default to the format given by `hotdesk-frame-title-format'."
-  (interactive)
-  (let* ((frame         (selected-frame))
-         (label         (or (hotdesk--frame--get-label frame) "none"))
-         (default-title (format hotdesk-frame-title-format label))
-         (new-title     (read-from-minibuffer
-                         (hotdesk--format-prefix "enter new frame title: ")
-                         default-title)))
-    (set-frame-parameter frame 'title new-title)
-    (set-frame-name new-title)))
-
-(defun hotdesk-frame-duplicate ()
-  "Duplicate the current frame's window layout, label, and title.
-The windows in the new frame display the same live buffers.
-Return the new frame."
-  (interactive)
-  (let* ((frame   (selected-frame))
-         (label   (hotdesk--frame--get-label frame))
-         (name    (frame-parameter frame 'name))
-         (graphic (display-graphic-p frame))
-         (windows (window-state-get (frame-root-window frame)))
-         (duplicate
-          (make-frame
-           `((terminal . ,(frame-terminal frame))
-             (width . ,(frame-width frame))
-             (height . ,(frame-height frame))
-             ;; Emacs reserves automatic terminal frame names such as F1.
-             (name . ,(unless (and (not graphic)
-                                   (string-match-p "\\`F[0-9]+\\'" name))
-                        name))
-             (title . ,(frame-parameter frame 'title))
-             (hotdesk-tag . ,label))))
-         (restored nil))
-    (unwind-protect
-        (progn
-          (window-state-put windows (frame-root-window duplicate) 'safe)
-          (setq restored t))
-      (unless restored
-        (delete-frame duplicate)))
-    (unless graphic
-      (select-frame duplicate))
-    (hotdesk-refresh label)
-    duplicate))
-
-(defun hotdesk-get-buffer-labels (&optional buffer)
-  "Show the labels for BUFFER (defaults to `current-buffer')."
-  (interactive)
-  (let* ((buffer (or buffer (current-buffer)))
-         (labels (hotdesk--buffer--get-labels buffer)))
-    (message "%S" labels)))
-
-(defun hotdesk-add-buffer-label ()
-  "Append the frame label to the current buffer."
-  (interactive)
-  (let* ((frame (selected-frame))
-         (label (hotdesk--frame--get-label frame)))
-    (when label
-      (progn
-        (hotdesk--buffer--add-label (current-buffer) label)
-        (hotdesk-refresh label)
-        (message "added label '%s' to %s" label (buffer-name))))))
-
-;;
-;;   this should utilise the hotdesk buffer list, not the global one
-;;
-(defun hotdesk-del-buffer-label ()
-  "Remove the frame label from the current buffer."
-  (interactive)
-  (let* ((frame (selected-frame))
-         (label (hotdesk--frame--get-label frame)))
-    (when label
-      (let* ((buffer (current-buffer))
-             (name   (buffer-name buffer)))
-        (bury-buffer buffer)
-        (switch-to-buffer (hotdesk--buffer--other buffer frame))
-        (hotdesk--buffer--del-label buffer label)
-        (hotdesk-refresh label)
-        (message "removed label '%s' from %s" label name)))))
-
-(defun hotdesk-switch-buffer ()
-  "Switch to a user specified buffer (similar to Emacs `switch-to-buffer').
-The buffers offerred for selection are restricted to those labelled for
-`selected-frame'."
-  (interactive)
-  (let* ((frame    (selected-frame))
-         (label    (hotdesk--frame--get-label frame))
-         (current  (current-buffer))
-         (buffers  (seq-remove (lambda (b) (eq b current))
-                               (hotdesk--label--get-buffers label)))
-         (names    (mapcar #'buffer-name buffers))
-         (default  (buffer-name (hotdesk--buffer--other current frame)))
-         (default? (and (member default names) default))
-         (prompt   (if default?
-                       (hotdesk--format-prefix
-                        "switch to buffer (default %s): " default)
-                     (hotdesk--format-prefix "switch to buffer: ")))
-         (buf-name (completing-read prompt names
-                                    nil  ; predicate
-                                    nil  ; require-match
-                                    nil nil default)))
-    (when buf-name
-      (switch-to-buffer buf-name))))
-
-(defun hotdesk-show-listing ()
-  "Display or refresh the current frame-specific buffer list."
-  (interactive)
-  (let ((frame (selected-frame)))
-    (if (frame-live-p frame)
-        (let ((buffer (hotdesk--listing--get-buffer-create
-                       (hotdesk--frame--get-label frame))))
-          (display-buffer buffer '(display-buffer-pop-up-window)))
-      (message "%s" (hotdesk--format-prefix
-                     "The frame is invalid or has been deleted.")))))
-
-(defun hotdesk-start-grid-editor ()
-  "Display a global interactive buffer-to-frame-label assignment grid."
-  (interactive)
-  (let ((buffer (get-buffer-create hotdesk--grid-editor-name)))
-    (with-current-buffer buffer
-      (hotdesk-grid-editor-mode))
-    (pop-to-buffer buffer)))
-
-(defun hotdesk-start-list-editor ()
-  "Interactively toggle label assignment for the current buffer."
-  (interactive)
-  (let* ((source (current-buffer))
-         (editor (get-buffer-create hotdesk--list-editor-name)))
-    (with-current-buffer editor
-      (hotdesk-list-editor-mode)
-      (setq-local hotdesk--list-editor--source-buffer source)
-      (hotdesk-refresh))
-    (pop-to-buffer editor)))
-
-(defun hotdesk-refresh (&optional label)
-  "Update listing buffer and LABEL related UI buffers."
-  (interactive)
-  (progn
-    (hotdesk--listing--refresh label)
-    (let ((list (get-buffer hotdesk--list-editor-name)))
-      (when (buffer-live-p list)
-        (with-current-buffer list
-          (hotdesk--list-editor--refresh))))
-    (let ((grid (get-buffer hotdesk--grid-editor-name)))
-      (when (buffer-live-p grid)
-        (with-current-buffer grid
-          (hotdesk--grid-editor--refresh))))))
 
 (provide 'hotdesk)
 ;;; hotdesk.el ends here
