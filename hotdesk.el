@@ -6,7 +6,7 @@
 ;; Author: Jonathan Doull <jonathan@hotlink.technology>
 ;; Maintainer: Jonathan Doull <jonathan@hotlink.technology>
 ;; Created: 9 Jul 2025
-;; Package-Version: 1.0.0
+;; Package-Version: 1.1.0
 ;; Package-Requires: ((emacs "29.3"))
 ;; Keywords: convenience, frames, local
 ;; URL: https://github.com/j-hotlink/hotdesk
